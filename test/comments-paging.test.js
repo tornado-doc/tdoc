@@ -19,6 +19,12 @@ const later = async (ms, fn) => {
   Date.now = () => now() + ms;
   try { return await fn(); } finally { Date.now = now; }
 };
+// The clock held at `ms` while fn runs.
+const held = async (ms, fn) => {
+  const now = Date.now;
+  Date.now = () => ms;
+  try { return await fn(); } finally { Date.now = now; }
+};
 
 process.exitCode = 1; // unless it gets to its end
 (async () => {
@@ -393,11 +399,15 @@ process.exitCode = 1; // unless it gets to its end
     await later(-3000, () => w.post('d0149', 'told a little late'));
     const more = (await w.call(`/api/me/comments?paged=1&cursor=${encodeURIComponent(next)}`)).body;
     assert(more.items.some((x) => x.text === 'told a little late'), 'late');
-    // Found by a check, above where the feed is.
-    const before = (await w.first()).next;
-    await w.store({ kind: 'comment_checked', times: [['d0001', new Date().toISOString(), Date.now()]] });
-    const then = (await w.call(`/api/me/comments?paged=1&cursor=${encodeURIComponent(before)}`)).body;
-    assert(then.items.some((x) => x.slug === 'd0001'), 'found');
+    // Found by a check, above where the feed is: in the very millisecond the
+    // page was asked for (the clock held), and by a store a little behind.
+    const ms = Date.now();
+    for (const [slug, behind] of [['d0001', 0], ['d0002', 3000]]) {
+      const before = await held(ms, async () => (await w.first()).next);
+      await held(ms - behind, () => w.store({ kind: 'comment_checked', times: [[slug, new Date(ms).toISOString(), ms]] }));
+      const then = (await held(ms, () => w.call(`/api/me/comments?paged=1&cursor=${encodeURIComponent(before)}`))).body;
+      assert(then.items.some((x) => x.slug === slug), `found ${behind} ms behind`);
+    }
   });
 
   await t('one doc by name: only one the viewer has in that feed', async () => {
