@@ -7943,10 +7943,13 @@ async function commentFeedPage(env, { feed, list, may, shown, scopes = [], offse
   const times = from && from.e === 'down' ? null : await commentTimes(env, docs, scopes);
   if (!times && from && !from.e) return { unavailable: true };
   let e = times ? '' : 'down';
+  // Docs this page learned a time for. They had none, so no page before
+  // showed them (one with no time is in no page, by time); see `since`.
+  const learned = new Set();
   if (times) {
     const unread = (d) => times.has(d.slug) && times.get(d.slug).at === COMMENT_UNREAD;
     const unknown = docs.filter((d) => !times.has(d.slug)).sort((a, b) => byText(b.updated, a.updated) || byText(a.slug, b.slug));
-    for (const t of await checkCommentTimes(env, unknown.slice(0, COMMENT_FEED_LEARN), scopes, { shown: true })) times.set(t.slug, t);
+    for (const t of await checkCommentTimes(env, unknown.slice(0, COMMENT_FEED_LEARN), scopes, { shown: true })) { times.set(t.slug, t); learned.add(t.slug); }
     const old = docs.filter((d) => times.has(d.slug) && now - times.get(d.slug).checked > (unread(d) ? COMMENT_UNREAD_MS : COMMENT_DAY_MS))
       .sort((a, b) => times.get(a.slug).checked - times.get(b.slug).checked).slice(0, COMMENT_FEED_CHECK);
     await afterResponse(ctx, checkCommentTimes(env, [...unknown.slice(COMMENT_FEED_LEARN, COMMENT_FEED_LOOK), ...old], scopes), 'comment-times');
@@ -7958,8 +7961,10 @@ async function commentFeedPage(env, { feed, list, may, shown, scopes = [], offse
     .filter((d) => d.at > COMMENT_ELSEWHERE)
     .sort((a, b) => byText(b.at, a.at) || byText(a.slug, b.slug));
   const after = (d) => !from || d.at < from.at || (d.at === from.at && d.slug > from.slug);
-  // Changed since: again, the first 40 and then on from there.
-  const since = from ? all.filter((d) => !after(d) && d.changed > from.opened) : [];
+  // Changed since: again, the first 40 and then on from there. A doc learned
+  // here is put before this page's cursor (commentTimesHandle), which is no
+  // later than the last: it is new to the feed, by any clock.
+  const since = from ? all.filter((d) => !after(d) && (d.changed > from.opened || (!e && learned.has(d.slug)))) : [];
   const many = since.length > COMMENT_FEED_LEARN;
   const floor = many ? opened : from ? from.floor : 0;
   const ahead = many ? [] : all.filter(after);

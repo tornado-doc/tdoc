@@ -410,6 +410,41 @@ process.exitCode = 1; // unless it gets to its end
     }
   });
 
+  await t('a doc a later page learns for itself, above where the feed is, comes on that page: in the same ms, and from a store behind', async () => {
+    // [behind, gap]: the store's clock behind the worker's, and the time
+    // between page 1 and page 2 (the client asks for pages back to back).
+    for (const [behind, gap] of [[0, 0], [3000, 1000]]) {
+      const w = await world(30, one);
+      await w.warm();
+      // The store's clock, `behind` the worker's while it handles a check.
+      let ms = Date.now();
+      let inStore = 0;
+      const own = w.env.COMMENTS.get;
+      w.env.COMMENTS.get = (id) => { const stub = own(id); return { ...stub, fetch: async (url, init) => { inStore += 1; try { return await stub.fetch(url, init); } finally { inStore -= 1; } } }; };
+      const clock = Date.now;
+      Date.now = () => (inStore ? ms - behind : ms);
+      try {
+        const rows = new Map();
+        const p1 = (await w.call('/api/me/comments?paged=1')).body;
+        assert(p1.through && p1.next, 'page 1 in order');
+        for (const x of p1.items) rows.set(`${x.slug}:${x.id}`, (rows.get(`${x.slug}:${x.id}`) || 0) + 1);
+        // A doc made after page 1 with comments from before (an import): no
+        // time yet, and newer than any on page 1.
+        await w.doc('late', {}, [w.thread('late1', at(100))]);
+        await w.built('p:acct-julie', ['late'], { u: new Date(ms).toISOString() });
+        ms += gap;
+        let next = p1.next;
+        while (next) {
+          const page = (await w.call(`/api/me/comments?paged=1&cursor=${encodeURIComponent(next)}`)).body;
+          for (const x of page.items) rows.set(`${x.slug}:${x.id}`, (rows.get(`${x.slug}:${x.id}`) || 0) + 1);
+          next = page.next;
+        }
+        assert(rows.get('late:late1') === 1, `late shown ${rows.get('late:late1') || 0} times (${behind} ms behind, ${gap} ms between pages)`);
+        assert(rows.size === 31 && [...rows.values()].every((n) => n === 1), `${rows.size} rows, ${[...rows].filter(([, n]) => n > 1).map(([k]) => k)} twice`);
+      } finally { Date.now = clock; w.env.COMMENTS.get = own; }
+    }
+  });
+
   await t('one doc by name: only one the viewer has in that feed', async () => {
     const w = await world(3, one);
     const team = (await w.call('/api/teams', { method: 'POST', body: { name: 'T' } })).body.team;
