@@ -7946,7 +7946,7 @@ async function commentFeedPage(env, { feed, list, may, shown, scopes = [], offse
   if (times) {
     const unread = (d) => times.has(d.slug) && times.get(d.slug).at === COMMENT_UNREAD;
     const unknown = docs.filter((d) => !times.has(d.slug)).sort((a, b) => byText(b.updated, a.updated) || byText(a.slug, b.slug));
-    for (const t of await checkCommentTimes(env, unknown.slice(0, COMMENT_FEED_LEARN), scopes)) times.set(t.slug, t);
+    for (const t of await checkCommentTimes(env, unknown.slice(0, COMMENT_FEED_LEARN), scopes, { shown: true })) times.set(t.slug, t);
     const old = docs.filter((d) => times.has(d.slug) && now - times.get(d.slug).checked > (unread(d) ? COMMENT_UNREAD_MS : COMMENT_DAY_MS))
       .sort((a, b) => times.get(a.slug).checked - times.get(b.slug).checked).slice(0, COMMENT_FEED_CHECK);
     await afterResponse(ctx, checkCommentTimes(env, [...unknown.slice(COMMENT_FEED_LEARN, COMMENT_FEED_LOOK), ...old], scopes), 'comment-times');
@@ -8046,8 +8046,9 @@ async function readCommentsSoon(env, slug) {
 }
 
 // Reads these docs for when each was last commented on, whoever may read
-// them; answers what their stores took.
-async function checkCommentTimes(env, docs, scopes) {
+// them; answers what their stores took. `shown`: the page that asks puts
+// what it learns in its own answer, so it is not a change for its cursor.
+async function checkCommentTimes(env, docs, scopes, { shown = false } = {}) {
   const metas = await loadDocMetas(env, docs.filter((d) => !d.scope).map((d) => d.slug));
   const byScope = new Map();
   await Promise.all(docs.map(async (d) => {
@@ -8060,7 +8061,7 @@ async function checkCommentTimes(env, docs, scopes) {
     else if (!elsewhere) try { at = newestCommentAt(teamCommentRows(d.slug, null, await readCommentsSoon(env, d.slug))); } catch {}
     byScope.set(scope, [...(byScope.get(scope) || []), [d.slug, at, readAt]]);
   }));
-  const out = await Promise.all([...byScope].map(([scope, times]) => searchStoreOp(env, scope, { kind: 'comment_checked', times }, { timeoutMs: SEARCH_QUERY_TIMEOUT_MS })));
+  const out = await Promise.all([...byScope].map(([scope, times]) => searchStoreOp(env, scope, { kind: 'comment_checked', times, ...(shown ? { shown: true } : {}) }, { timeoutMs: SEARCH_QUERY_TIMEOUT_MS })));
   return out.flatMap((x) => (x ? x.times : []));
 }
 
@@ -8093,8 +8094,14 @@ function commentTimesHandle(sql, op) {
     // it was read, and a comment added since stays.
     let to = Date.parse(at) < now + 60000 || at <= COMMENT_ELSEWHERE ? at : had && had.at > COMMENT_ELSEWHERE ? had.at : new Date(now).toISOString();
     if (had && had.at > to && had.changed >= readAt) to = had.at;
+    // When it moved, for cursors opened before (commentFeedPage: changed >
+    // opened, which is the page's time less COMMENT_CLOCKS_MS). Found by a
+    // check no page has shown: now, like a comment, so one a millisecond
+    // after a page, or from a store a little behind, still comes on the next.
+    // Learned by the page that shows it: put before that page's cursor.
+    const moved = op.shown ? now - COMMENT_CLOCKS_MS : now;
     sql.exec('INSERT OR REPLACE INTO comment_times_1 (slug, at, checked, changed) VALUES (?, ?, ?, ?)',
-      slug, to, added && had ? had.checked : now, added ? now : !had || had.at !== to ? now - COMMENT_CLOCKS_MS : had.changed);
+      slug, to, added && had ? had.checked : now, added ? now : had && had.at === to ? had.changed : moved);
   }
   return { ok: true, times: rows(list.map((x) => x[0])) };
 }
