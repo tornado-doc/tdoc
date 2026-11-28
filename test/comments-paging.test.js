@@ -264,7 +264,7 @@ process.exitCode = 1; // unless it gets to its end
     await w.built(`w:${team.id}`, slugs, { w: team.id });
     await w.warm(`/api/team/comments?id=${team.id}&`);
     const other = (await w.first(`/api/team/comments?id=${team.id}&`)).next;
-    for (const bad of ['x', '0|0|0', `${next.slice(0, -2)}AA`, '9'.repeat(400), other]) {
+    for (const bad of ['x', '0|0|0', `${next.slice(0, -2)}${next.endsWith('AA') ? 'BA' : 'AA'}`, '9'.repeat(400), other]) {
       const got = await more('julie', bad);
       assert(got.status === 200 && ids(got) === page1, `${bad}: ${got.status}`);
     }
