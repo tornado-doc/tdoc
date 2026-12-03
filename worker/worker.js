@@ -15448,10 +15448,18 @@ function forgetDeletedCheck(env, hash) {
 // "not deleted" may be a failed read (sign-in must go on without KV; an
 // address need not show). A tombstone it did see still counts.
 async function deletedEmails(env, emails, max = DELETED_CHECK_MAX) {
-  const gone = new Set(emails.slice(max));
-  const asked = emails.slice(0, max);
+  const gone = await deletedActorKeys(env, emails.map((e) => `email:${e}`), max);
+  return new Set(emails.filter((e) => gone.has(`email:${e}`)));
+}
+
+// The same check for actor keys (a login, or `email:` and an address): a Map
+// from each that is a deleted account's to when it was deleted ('' when its
+// check could not be read, or is past `max`: then it counts as deleted).
+async function deletedActorKeys(env, keys, max = DELETED_CHECK_MAX) {
+  const gone = new Map(keys.slice(max).map((k) => [k, '']));
+  const asked = keys.slice(0, max);
   if (!asked.length) return gone;
-  const hideAll = () => { for (const e of asked) gone.add(e); return gone; };
+  const hideAll = () => { for (const k of asked) if (!gone.has(k)) gone.set(k, ''); return gone; };
   let hashes = null;
   try {
     const raw = await env.META.get(IDENTITY_KEY_PIN);
@@ -15462,7 +15470,7 @@ async function deletedEmails(env, emails, max = DELETED_CHECK_MAX) {
     const rec = JSON.parse(raw);
     const secret = rec.name ? String(env[rec.name] || '') : IDENTITY_FALLBACK_SECRET;
     if (secret && typeof rec.kid === 'string' && await identityKeyId(secret) === rec.kid) {
-      hashes = await Promise.all(asked.map((e) => identityHashUnder(secret, `email:${e}`)));
+      hashes = await Promise.all(asked.map((k) => identityHashUnder(secret, k)));
     }
   } catch {}
   if (!hashes) return hideAll();
@@ -15470,13 +15478,13 @@ async function deletedEmails(env, emails, max = DELETED_CHECK_MAX) {
   if (!seen) DELETED_CHECK_SEEN.set(env.META, seen = new Map());
   const now = Date.now();
   const unread = [];
-  asked.forEach((email, i) => {
+  asked.forEach((key, i) => {
     const hash = hashes[i];
     const tomb = IDENTITY_TOMB_CACHE.get(hash);
-    if (tomb && tomb.v && tomb.v.at && now - tomb.t < DELETED_CHECK_TOMB_MS) { gone.add(email); return; }
+    if (tomb && tomb.v && tomb.v.at && now - tomb.t < DELETED_CHECK_TOMB_MS) { gone.set(key, String(tomb.v.at)); return; }
     const hit = seen.get(hash);
-    if (!hit || now - hit.t >= IDENTITY_TOMB_TTL_MS) unread.push({ email, hash });
-    else if (hit.gone) gone.add(email);
+    if (!hit || now - hit.t >= IDENTITY_TOMB_TTL_MS) unread.push({ key, hash });
+    else if (hit.gone) gone.set(key, hit.at || '');
   });
   const batches = [];
   for (let i = 0; i < unread.length; i += DELETED_CHECK_BATCH) batches.push(unread.slice(i, i + DELETED_CHECK_BATCH));
@@ -15484,19 +15492,20 @@ async function deletedEmails(env, emails, max = DELETED_CHECK_MAX) {
   await Promise.all(batches.map(async (batch) => {
     let got = null;
     try { got = await env.META.get(batch.map(({ hash }) => identityTombKey(hash))); } catch {}
-    await Promise.all(batch.map(async ({ email, hash }) => {
+    await Promise.all(batch.map(async ({ key, hash }) => {
       try {
-        const key = identityTombKey(hash);
+        const tk = identityTombKey(hash);
         let raw = null;
-        if (got.has(key)) raw = got.get(key);
-        else if (singles-- > 0) raw = await env.META.get(key);
+        if (got.has(tk)) raw = got.get(tk);
+        else if (singles-- > 0) raw = await env.META.get(tk);
         else throw new Error('unread');
-        const isGone = raw !== null && !!JSON.parse(raw).at;
-        if (isGone) gone.add(email);
+        const at = raw !== null ? JSON.parse(raw).at : null;
+        const isGone = !!at;
+        if (isGone) gone.set(key, String(at));
         seen.delete(hash);
-        seen.set(hash, { gone: isGone, t: now });
+        seen.set(hash, { gone: isGone, at: isGone ? String(at) : '', t: now });
         if (seen.size > DELETED_CHECK_SEEN_MAX) seen.delete(seen.keys().next().value);
-      } catch { gone.add(email); }
+      } catch { gone.set(key, ''); }
     }));
   }));
   return gone;
@@ -17799,6 +17808,8 @@ function mentionableUsers({ ownerLogin, allowedUsers, participants, includeAllow
 //   teammate  — in the team that owns this doc, or in one of yours
 //   recent    — you tagged or answered them, or they tagged or answered you
 const CONTACTS_MAX = 40;
+// How many of the best-ranked are checked for deleted accounts; 60 are offered.
+const MENTION_CHECK_MAX = 120;
 const CONTACTS_REFRESH_MS = 24 * 3600 * 1000;
 function contactsKey(actor) { return actor ? `contacts:${actor}` : null; }
 async function loadContacts(env, actor) {
@@ -17905,8 +17916,18 @@ async function mentionDirectory(env, s, meta, access, list) {
   for (const c of contacts) add(c, 'recent', c.at);
   for (const item of inbox) if (item && item.actor && !isNonHumanAuthor(item.actor)) add(item.actor, 'recent', item.at);
   const weight = (p) => (p.tags.includes('doc') ? 0 : p.tags.includes('teammate') ? 1 : p.tags.includes('recent') ? 2 : 3);
-  return [...byLogin.values()]
+  const ranked = [...byLogin.values()]
     .sort((a, b) => (weight(a) - weight(b)) || String(b.at || '').localeCompare(String(a.at || '')) || (a.order - b.order))
+    .slice(0, MENTION_CHECK_MAX);
+  // A deleted account is not offered, from the moment it is deleted: its
+  // name and address stay in contacts, inboxes and threads until the sweep
+  // (and in contacts and inboxes after it). Same check as the addresses in
+  // comments (deletedActorKeys): one that cannot be read is not offered
+  // either. Only what was recorded after the deletion (the login's new
+  // holder tagged or answered since) is.
+  const gone = await deletedActorKeys(env, ranked.map((p) => p.login));
+  return ranked
+    .filter((p) => !gone.has(p.login) || (gone.get(p.login) && p.at && String(p.at) > gone.get(p.login)))
     .slice(0, 60)
     .map(({ order: _o, ...p }) => p);
 }

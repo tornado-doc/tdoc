@@ -73,6 +73,84 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(r.body.users.some((u) => u.login === 'carol'), JSON.stringify(r.body.users));
   });
 
+  // A deleted account is not offered: not from the doc's threads, the invite
+  // list or your recent contacts, not before the 30-day sweep and not after.
+  {
+    const env2 = makeEnv(mod.CommentsStore, { TDOC_EMAIL_ALIAS_SECRET: 'alias-secret' });
+    const ctx = { waitUntil() {}, passThroughOnException() {} };
+    const call2 = async (path, opts) => {
+      const r = await worker.fetch(req(path, opts), env2, ctx);
+      let body = null; try { body = await r.json(); } catch {}
+      return { status: r.status, body };
+    };
+    const owner = await issue(worker, env2, 'owner');
+    const writer = await issue(worker, env2, 'writer');
+    const tagged = await issue(worker, env2, 'tagged');
+    const guest = await issue(worker, env2, 'guest');
+    const stays = await issue(worker, env2, 'stays');
+    const access = { visibility: 'public', commenting: 'signed_in', history_visibility: 'public', allowed_users: ['guest'] };
+    for (const slug of ['gone-doc', 'gone-other']) {
+      await call2('/api/upload', { method: 'POST', token: owner.token, body: { slug, version: 1, html: '<p>x</p>', meta: { access } } });
+    }
+    const post = async (who, slug, text) => {
+      const r = await call2('/api/comments', { method: 'POST', cookie: who.cookie, headers: origin, body: { slug, version: 1, text, anchor: null } });
+      assert(r.status === 200, `comment ${r.status} ${JSON.stringify(r.body)}`);
+    };
+    await post(writer, 'gone-doc', 'hi @owner');
+    await post(stays, 'gone-doc', 'me too');
+    await post(owner, 'gone-other', 'see @tagged');
+    const offered = async () => {
+      const r = await call2('/api/mentions?slug=gone-doc', { cookie: owner.cookie });
+      assert(r.status === 200, `mentions ${r.status}`);
+      return r.body.users.map((u) => u.login);
+    };
+    const before = await offered();
+    for (const login of ['writer', 'tagged', 'guest', 'stays']) assert(before.includes(login), `${login} not offered before: ${before}`);
+    for (const [who, login] of [[writer, 'writer'], [tagged, 'tagged'], [guest, 'guest']]) {
+      const r = await call2('/api/me/account/delete', { method: 'POST', cookie: who.cookie, headers: origin, body: { confirm: login } });
+      assert(r.status === 200, `delete ${login}: ${r.status} ${JSON.stringify(r.body)}`);
+    }
+
+    await t('a deleted account is not offered, at once (thread author, recent contact, invitee)', async () => {
+      const now = await offered();
+      for (const login of ['writer', 'tagged', 'guest']) assert(!now.includes(login), `${login} still offered: ${now}`);
+      assert(now.includes('stays'), `a live account lost: ${now}`);
+    });
+
+    await t('nor after the sweep, where contacts and inboxes still name it', async () => {
+      const DAY = 24 * 60 * 60 * 1000;
+      for (const d of [1, 31, 32]) await worker.scheduled({ scheduledTime: Date.now() + d * DAY, cron: '23 * * * *' }, env2, ctx);
+      const now = await offered();
+      for (const login of ['writer', 'tagged', 'guest']) assert(!now.includes(login), `${login} offered after the sweep: ${now}`);
+      assert(now.includes('stays'), `a live account lost: ${now}`);
+    });
+
+    await t('a check that cannot be read offers nobody it could not check', async () => {
+      const get = env2.META.get.bind(env2.META);
+      env2.META.get = async (key, ...rest) => {
+        if (Array.isArray(key) ? key.some((k) => String(k).startsWith('account-deleted-identity:')) : String(key).startsWith('account-deleted-identity:')) throw new Error('kv down');
+        return get(key, ...rest);
+      };
+      try {
+        // Past the minute an isolate keeps what it read.
+        const realNow = Date.now;
+        Date.now = () => realNow() + 10 * 60 * 1000;
+        try {
+          const now = await offered();
+          assert(!now.includes('stays') && !now.includes('writer'), `offered without a check: ${now}`);
+        } finally { Date.now = realNow; }
+      } finally { env2.META.get = get; }
+    });
+
+    await t('the login\'s new holder is offered once they tag you after the deletion', async () => {
+      const again = await issue(worker, env2, 'tagged');
+      await post(again, 'gone-other', 'back, @owner');
+      const now = await offered();
+      assert(now.includes('tagged'), `the new holder is not offered: ${now}`);
+      assert(!now.includes('writer') && !now.includes('guest'), `deleted offered: ${now}`);
+    });
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();
