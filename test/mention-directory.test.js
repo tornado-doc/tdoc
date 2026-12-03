@@ -170,6 +170,40 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(g && g.tags.includes('invited'), `a re-invite is not offered: ${JSON.stringify(now)}`);
     });
 
+    await t('a publish cannot backdate an invite: its dates are the server\'s, and both invitees are offered', async () => {
+      const old = '2000-01-01T00:00:00.000Z';
+      const from = Date.now();
+      const acc = { ...access, allowed_users: ['guest', 'nobody-here'] };
+      const r = await call2('/api/upload', { method: 'POST', token: owner.token, body: { slug: 'backdated', version: 1, html: '<p>x</p>', meta: { access: acc, invited_at: { guest: old, 'nobody-here': old } } } });
+      assert(r.status === 200, `upload ${r.status} ${JSON.stringify(r.body)}`);
+      const stored = JSON.parse(await env2.META.get('meta:backdated')).invited_at || {};
+      for (const x of ['guest', 'nobody-here']) assert(Date.parse(stored[x]) >= from, `${x} dated ${stored[x]}`);
+      const now = (await call2('/api/mentions?slug=backdated', { cookie: owner.cookie })).body.users.map((u) => u.login);
+      assert(now.includes('guest') && now.includes('nobody-here'), `not both offered: ${now}`);
+      // A second publish of the same list, backdating again, keeps the dates it has.
+      const again = await call2('/api/upload', { method: 'POST', token: owner.token, body: { slug: 'backdated', version: 2, html: '<p>y</p>', meta: { access: acc, invited_at: { guest: old, 'nobody-here': old } } } });
+      assert(again.status === 200, `upload ${again.status} ${JSON.stringify(again.body)}`);
+      const kept = JSON.parse(await env2.META.get('meta:backdated')).invited_at || {};
+      assert(JSON.stringify(kept) === JSON.stringify(stored), `dates changed: ${JSON.stringify(kept)} vs ${JSON.stringify(stored)}`);
+    });
+
+    await t('an invite\'s date stays the same across publishes that leave it on the list', async () => {
+      const acc = { ...access, allowed_users: ['stays'] };
+      assert((await upload('kept-dates', acc)).status === 200, 'upload');
+      const first = JSON.parse(await env2.META.get('meta:kept-dates')).invited_at.stays;
+      assert(first, 'no date');
+      await new Promise((r) => setTimeout(r, 5));
+      // A publisher that sends no dates (or the ones it was shown) keeps it.
+      const old = '2000-01-01T00:00:00.000Z';
+      for (const extra of [{}, { meta: { access: acc, invited_at: { stays: old } } }, { access_patch: { allowed_users_add: ['newcomer'] }, meta: { invited_at: { stays: old, newcomer: old } } }]) {
+        const r = await call2('/api/upload', { method: 'POST', token: owner.token, body: { slug: 'kept-dates', version: 2, html: '<p>y</p>', meta: { access: acc }, ...extra } });
+        assert(r.status === 200, `upload ${r.status} ${JSON.stringify(r.body)}`);
+      }
+      const at = JSON.parse(await env2.META.get('meta:kept-dates')).invited_at;
+      assert(at.stays === first, `date moved: ${at.stays} vs ${first}`);
+      assert(Date.parse(at.newcomer) > Date.parse(first), `newcomer ${at.newcomer}`);
+    });
+
     await t('a teammate holding a deleted login with another account is offered, under the new account\'s name', async () => {
       const again = await issue(worker, env2, 'mate');
       assert(again.account_id !== mate.account_id, 'same account');

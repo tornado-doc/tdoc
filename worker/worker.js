@@ -8562,7 +8562,7 @@ class DocInTrashError extends Error {
   constructor(slug) { super(`doc_in_trash: ${slug}`); this.code = 'doc_in_trash'; this.slug = slug; }
 }
 
-async function putDocMetaJson(env, slug, json, { restore = false } = {}) {
+async function putDocMetaJson(env, slug, json, { restore = false, keepInvitedAt = false } = {}) {
   let parsed = null;
   try { parsed = JSON.parse(json); } catch {}
   const idx = parsed ? docMetaIndex(parsed) : null;
@@ -8576,17 +8576,29 @@ async function putDocMetaJson(env, slug, json, { restore = false } = {}) {
   // A prior record that could not be read says nothing about which invites
   // are new: entries are left as they come (unstamped ones stay unknown,
   // i.e. "before"), never all dated now.
+  // The dates are the server's: an invite new to the list is dated now, one
+  // already on it keeps its date, unless the write moves it to a later one
+  // that is not in the future (a re-invite). A backdated invite would hide
+  // its invitee from "@" exactly when the login was a deleted account's
+  // (mentionDirectory). Only putting back what the account sweep took out
+  // (`keepInvitedAt`) writes the dates it is given.
   if (parsed && parsed.access && Array.isArray(parsed.access.allowed_users) && !prior.error) {
     let priorMeta = null;
     try { priorMeta = prior.raw ? JSON.parse(prior.raw) : null; } catch {}
     const before = new Set(priorMeta && priorMeta.access && Array.isArray(priorMeta.access.allowed_users) ? priorMeta.access.allowed_users : []);
-    const prevAt = { ...((priorMeta && priorMeta.invited_at) || {}), ...(parsed.invited_at || {}) };
-    const now = new Date().toISOString();
+    const oldAt = (priorMeta && priorMeta.invited_at) || {};
+    const givenAt = (parsed.invited_at && typeof parsed.invited_at === 'object') ? parsed.invited_at : {};
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
     const at = {};
     for (const x of parsed.access.allowed_users) {
-      if (prevAt[x]) at[x] = prevAt[x];
-      else if (!before.has(x) && priorMeta) at[x] = now;
-      else if (!priorMeta) at[x] = now;
+      const given = typeof givenAt[x] === 'string' && Number.isFinite(Date.parse(givenAt[x])) ? givenAt[x] : '';
+      if (keepInvitedAt && given) at[x] = given;
+      else if (priorMeta && before.has(x)) {
+        const old = Date.parse(oldAt[x] || '');
+        if (given && Date.parse(given) <= nowMs && !(Date.parse(given) <= old)) at[x] = given;
+        else if (oldAt[x]) at[x] = oldAt[x];
+      } else at[x] = now;
     }
     if (JSON.stringify(at) !== JSON.stringify(parsed.invited_at || {})) {
       if (Object.keys(at).length) parsed.invited_at = at;
@@ -10735,6 +10747,8 @@ async function createDocForSession(env, req, session, { html, meta, version, tea
     created_by: session.login,
   };
   delete incoming.workspace_id;
+  // A new doc's invites are dated now (putDocMetaJson), never by the client.
+  delete incoming.invited_at;
   if (incoming.access && typeof incoming.access === 'object') {
     const { team: _team, ...personal } = incoming.access;
     incoming.access = personal;
@@ -12898,7 +12912,7 @@ async function restoreDeletedAccount(env, accountId) {
         await putDocMetaJson(env, slug, JSON.stringify({
           ...rec, access: { ...access, allowed_users: [...allowed, entry] },
           ...(at ? { invited_at: { ...(rec.invited_at || {}), [entry]: at } } : {}),
-        }));
+        }), { keepInvitedAt: true });
       }
     }
     for (const h of [...new Set([...(record.actor_hashes || []), ...(record.invitee_hashes || [])])]) {
@@ -36298,11 +36312,14 @@ const tdocHandlers = {
         delete incoming.feedback_pick;
         delete incoming.trashed_at;
         delete incoming.guest_invited_by;
+        // When each invite was made is the server's (putDocMetaJson).
+        delete incoming.invited_at;
         // Who follows a doc is earned by doing work on it (touchDocAgent), and
         // a row here reaches the owner's lists: never taken from a client.
         delete incoming.notify_agents;
         const prev = writeGate.meta;
         if (prev && prev.guest_invited_by) incoming.guest_invited_by = prev.guest_invited_by;
+        if (prev && prev.invited_at) incoming.invited_at = prev.invited_at;
         // A checkout can carry a stale access snapshot. Keep the browser's
         // invitees; accept legacy publishers' tighter visibility, history,
         // commenting and sign-in policy. A stale checkout cannot reopen a
