@@ -15453,13 +15453,19 @@ async function deletedEmails(env, emails, max = DELETED_CHECK_MAX) {
 }
 
 // The same check for actor keys (a login, or `email:` and an address): a Map
-// from each that is a deleted account's to when it was deleted ('' when its
-// check could not be read, or is past `max`: then it counts as deleted).
+// from each that is a deleted account's to its tombstone, { at, account_id }
+// (account_id is null once the account is purged), or to { unreadable: true }
+// when its check could not be read or is past `max`: then it counts as
+// deleted too.
+const DELETED_CHECK_UNREAD = Object.freeze({ at: '', account_id: null, unreadable: true });
+function deletedTomb(v) {
+  return { at: String(v.at), account_id: typeof v.account_id === 'string' && v.account_id ? v.account_id : null };
+}
 async function deletedActorKeys(env, keys, max = DELETED_CHECK_MAX) {
-  const gone = new Map(keys.slice(max).map((k) => [k, '']));
+  const gone = new Map(keys.slice(max).map((k) => [k, DELETED_CHECK_UNREAD]));
   const asked = keys.slice(0, max);
   if (!asked.length) return gone;
-  const hideAll = () => { for (const k of asked) if (!gone.has(k)) gone.set(k, ''); return gone; };
+  const hideAll = () => { for (const k of asked) if (!gone.has(k)) gone.set(k, DELETED_CHECK_UNREAD); return gone; };
   let hashes = null;
   try {
     const raw = await env.META.get(IDENTITY_KEY_PIN);
@@ -15481,10 +15487,10 @@ async function deletedActorKeys(env, keys, max = DELETED_CHECK_MAX) {
   asked.forEach((key, i) => {
     const hash = hashes[i];
     const tomb = IDENTITY_TOMB_CACHE.get(hash);
-    if (tomb && tomb.v && tomb.v.at && now - tomb.t < DELETED_CHECK_TOMB_MS) { gone.set(key, String(tomb.v.at)); return; }
+    if (tomb && tomb.v && tomb.v.at && now - tomb.t < DELETED_CHECK_TOMB_MS) { gone.set(key, deletedTomb(tomb.v)); return; }
     const hit = seen.get(hash);
     if (!hit || now - hit.t >= IDENTITY_TOMB_TTL_MS) unread.push({ key, hash });
-    else if (hit.gone) gone.set(key, hit.at || '');
+    else if (hit.gone) gone.set(key, hit.tomb);
   });
   const batches = [];
   for (let i = 0; i < unread.length; i += DELETED_CHECK_BATCH) batches.push(unread.slice(i, i + DELETED_CHECK_BATCH));
@@ -15499,13 +15505,14 @@ async function deletedActorKeys(env, keys, max = DELETED_CHECK_MAX) {
         if (got.has(tk)) raw = got.get(tk);
         else if (singles-- > 0) raw = await env.META.get(tk);
         else throw new Error('unread');
-        const at = raw !== null ? JSON.parse(raw).at : null;
-        const isGone = !!at;
-        if (isGone) gone.set(key, String(at));
+        const rec = raw !== null ? JSON.parse(raw) : null;
+        const isGone = !!(rec && rec.at);
+        const tomb = isGone ? deletedTomb(rec) : null;
+        if (isGone) gone.set(key, tomb);
         seen.delete(hash);
-        seen.set(hash, { gone: isGone, at: isGone ? String(at) : '', t: now });
+        seen.set(hash, { gone: isGone, tomb, t: now });
         if (seen.size > DELETED_CHECK_SEEN_MAX) seen.delete(seen.keys().next().value);
-      } catch { gone.set(key, ''); }
+      } catch { gone.set(key, DELETED_CHECK_UNREAD); }
     }));
   }));
   return gone;
@@ -17890,6 +17897,18 @@ async function mentionDirectory(env, s, meta, access, list) {
   // id the worker stamped, and whether an upload named it (then it is never
   // resolved by handle).
   const stamped = new Map();
+  // Who each login is according to records stamped with an account (the
+  // doc's owner, comment authors, team rosters, inbox actors): what tells a
+  // deleted account's login from its new holder's. A recent contact is not
+  // stamped and tells nothing.
+  const claims = new Map();
+  const claim = (entry) => {
+    const login = normalizeActorKey(entry && entry.login);
+    const id = entry && entry.account_id;
+    if (!login || typeof id !== 'string' || !id) return;
+    if (!claims.has(login)) claims.set(login, []);
+    claims.get(login).push({ account_id: id, name: String(entry.name || ''), avatar_url: String(entry.avatar_url || '') });
+  };
   for (const c of (Array.isArray(list) ? list : [])) {
     const authors = [c && c.author, ...((c && c.events) || []).map((e) => e && e.kind === 'reply_added' && e.reply && e.reply.author), ...((c && c.replies) || []).map((r) => r && r.author)];
     for (const a of authors) {
@@ -17897,37 +17916,78 @@ async function mentionDirectory(env, s, meta, access, list) {
       if (!k) continue;
       const rec = stamped.get(k) || {};
       if (a.imported) rec.imported = true;
-      else if (typeof a.account_id === 'string' && a.account_id) rec.account_id = a.account_id;
+      else if (typeof a.account_id === 'string' && a.account_id) { rec.account_id = a.account_id; claim(a); }
       else if (typeof a.github_id === 'string' && a.github_id && !rec.github_id) rec.github_id = a.github_id;
       stamped.set(k, rec);
     }
   }
   const insider = isAllowlisted(access, s, env, meta);
   add({ login: ownerActorKey(meta, env) }, 'doc');
+  claim({ login: ownerActorKey(meta, env), account_id: meta && meta.hosted && meta.hosted.account_id });
   for (const p of commentParticipants(list)) add(p, 'doc');
   if (insider) for (const u of access.allowed_users || []) add({ login: u }, 'invited');
   const teamIds = new Set([meta && meta.workspace_id, ...((s && s.team_ids) || [])].filter(Boolean));
   const teams = await Promise.all([...teamIds].slice(0, 5).map((id) => loadTeam(env, id).catch(() => null)));
   for (const team of teams) {
     if (!team || !teamMember(team, s.account_id)) continue;
-    for (const m of team.members || []) add({ login: m.key, name: m.name, avatar_url: memberAvatar(m.key), account_id: m.account_id }, 'teammate');
+    for (const m of team.members || []) {
+      const entry = { login: m.key, name: m.name, avatar_url: memberAvatar(m.key), account_id: m.account_id };
+      add(entry, 'teammate');
+      claim(entry);
+    }
   }
   const [contacts, inbox] = await Promise.all([loadContacts(env, me), loadInbox(env, me).then((r) => r.inbox.items || []).catch(() => [])]);
   for (const c of contacts) add(c, 'recent', c.at);
-  for (const item of inbox) if (item && item.actor && !isNonHumanAuthor(item.actor)) add(item.actor, 'recent', item.at);
+  for (const item of inbox) {
+    if (!item || !item.actor || isNonHumanAuthor(item.actor)) continue;
+    add(item.actor, 'recent', item.at);
+    claim(item.actor);
+  }
   const weight = (p) => (p.tags.includes('doc') ? 0 : p.tags.includes('teammate') ? 1 : p.tags.includes('recent') ? 2 : 3);
   const ranked = [...byLogin.values()]
     .sort((a, b) => (weight(a) - weight(b)) || String(b.at || '').localeCompare(String(a.at || '')) || (a.order - b.order))
     .slice(0, MENTION_CHECK_MAX);
   // A deleted account is not offered, from the moment it is deleted: its
-  // name and address stay in contacts, inboxes and threads until the sweep
-  // (and in contacts and inboxes after it). Same check as the addresses in
-  // comments (deletedActorKeys): one that cannot be read is not offered
-  // either. Only what was recorded after the deletion (the login's new
-  // holder tagged or answered since) is.
+  // name and address stay in threads and invite lists until the sweep, and
+  // in contacts and inboxes after it. Same check as the addresses in
+  // comments (deletedActorKeys), and one that cannot be read is not offered
+  // either. A login or address a deleted account had is offered only as
+  // someone else's: a record stamped with another account that still
+  // stands, or (to whoever sees the invite list) an invite made after the
+  // deletion. Then the name and picture are that record's, never the old
+  // account's.
   const gone = await deletedActorKeys(env, ranked.map((p) => p.login));
-  return ranked
-    .filter((p) => !gone.has(p.login) || (gone.get(p.login) && p.at && String(p.at) > gone.get(p.login)))
+  const unread = [...gone.values()].filter((t) => t.unreadable).length;
+  if (unread) {
+    try { console.warn(JSON.stringify({ type: 'tdoc_deleted_check_unreadable', surface: 'mentions', count: unread })); } catch {}
+  }
+  const live = new Map();
+  const standing = (id) => {
+    if (!live.has(id)) live.set(id, accountGroup(env, id).then((g) => (g && !g.deleted_at && !g.unavailable ? g : null)).catch(() => null));
+    return live.get(id);
+  };
+  const invitedAt = (meta && meta.invited_at) || {};
+  const kept = await Promise.all(ranked.map(async (p) => {
+    const tomb = gone.get(p.login);
+    if (!tomb) return p;
+    if (tomb.unreadable) return null;
+    for (const c of claims.get(p.login) || []) {
+      if (c.account_id === tomb.account_id) continue;
+      const g = await standing(c.account_id);
+      if (!g || g.canonical === tomb.account_id || g.ids.includes(tomb.account_id)) continue;
+      const { github_id: _g, imported: _i, ...rest } = p;
+      return { ...rest, name: c.name, avatar_url: c.avatar_url, account_id: c.account_id };
+    }
+    if (p.tags.includes('invited')) {
+      const raw = (access.allowed_users || []).find((u) => normalizeActorKey(u) === p.login);
+      if (raw && Date.parse(invitedAt[raw] || '') > Date.parse(tomb.at)) {
+        const { github_id: _g, imported: _i, account_id: _a, ...rest } = p;
+        return { ...rest, name: '', avatar_url: '' };
+      }
+    }
+    return null;
+  }));
+  return kept.filter(Boolean)
     .slice(0, 60)
     .map(({ order: _o, ...p }) => p);
 }

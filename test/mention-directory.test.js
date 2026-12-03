@@ -74,7 +74,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   });
 
   // A deleted account is not offered: not from the doc's threads, the invite
-  // list or your recent contacts, not before the 30-day sweep and not after.
+  // list or your recent contacts, not before the 30-day sweep and not after,
+  // and not because you answered or named it since. Its login is offered
+  // again only as someone else's (a record stamped with another account that
+  // still stands, or an invite made after the deletion).
   {
     const env2 = makeEnv(mod.CommentsStore, { TDOC_EMAIL_ALIAS_SECRET: 'alias-secret' });
     const ctx = { waitUntil() {}, passThroughOnException() {} };
@@ -87,67 +90,127 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const writer = await issue(worker, env2, 'writer');
     const tagged = await issue(worker, env2, 'tagged');
     const guest = await issue(worker, env2, 'guest');
+    const mate = await issue(worker, env2, 'mate');
     const stays = await issue(worker, env2, 'stays');
-    const access = { visibility: 'public', commenting: 'signed_in', history_visibility: 'public', allowed_users: ['guest'] };
-    for (const slug of ['gone-doc', 'gone-other']) {
-      await call2('/api/upload', { method: 'POST', token: owner.token, body: { slug, version: 1, html: '<p>x</p>', meta: { access } } });
-    }
-    const post = async (who, slug, text) => {
-      const r = await call2('/api/comments', { method: 'POST', cookie: who.cookie, headers: origin, body: { slug, version: 1, text, anchor: null } });
-      assert(r.status === 200, `comment ${r.status} ${JSON.stringify(r.body)}`);
+    const setName = async (who, name) => {
+      const r = await call2('/api/me/name', { method: 'POST', cookie: who.cookie, headers: origin, body: { name } });
+      assert(r.status === 200, `name ${r.status} ${JSON.stringify(r.body)}`);
     };
-    await post(writer, 'gone-doc', 'hi @owner');
+    await setName(writer, 'Old Writer');
+    await setName(mate, 'Old Mate');
+    const team = await call2('/api/teams', { method: 'POST', cookie: owner.cookie, headers: origin, body: { name: 'Crew' } });
+    assert(team.status === 200, `team ${team.status} ${JSON.stringify(team.body)}`);
+    const joinTeam = async (who) => {
+      const r = await call2('/api/team/join', { method: 'POST', cookie: who.cookie, headers: origin, body: { token: team.body.team.invite_url.split('/').pop() } });
+      assert(r.status === 200, `join ${r.status} ${JSON.stringify(r.body)}`);
+    };
+    await joinTeam(mate);
+    const access = { visibility: 'public', commenting: 'signed_in', history_visibility: 'public', allowed_users: ['guest'] };
+    const upload = (slug, acc = access) => call2('/api/upload', { method: 'POST', token: owner.token, body: { slug, version: 1, html: '<p>x</p>', meta: { access: acc } } });
+    for (const slug of ['gone-doc', 'gone-other']) assert((await upload(slug)).status === 200, `upload ${slug}`);
+    const post = async (who, slug, text, parent_id) => {
+      const r = await call2('/api/comments', { method: 'POST', cookie: who.cookie, headers: origin, body: { slug, version: 1, text, ...(parent_id ? { parent_id } : { anchor: null }) } });
+      assert(r.status === 200, `comment ${r.status} ${JSON.stringify(r.body)}`);
+      return r.body;
+    };
+    const thread = await post(writer, 'gone-doc', 'hi @owner');
     await post(stays, 'gone-doc', 'me too');
     await post(owner, 'gone-other', 'see @tagged');
-    const offered = async () => {
+    const directory = async () => {
       const r = await call2('/api/mentions?slug=gone-doc', { cookie: owner.cookie });
       assert(r.status === 200, `mentions ${r.status}`);
-      return r.body.users.map((u) => u.login);
+      return r.body.users;
     };
+    const offered = async () => (await directory()).map((u) => u.login);
     const before = await offered();
-    for (const login of ['writer', 'tagged', 'guest', 'stays']) assert(before.includes(login), `${login} not offered before: ${before}`);
-    for (const [who, login] of [[writer, 'writer'], [tagged, 'tagged'], [guest, 'guest']]) {
+    for (const login of ['writer', 'tagged', 'guest', 'mate', 'stays']) assert(before.includes(login), `${login} not offered before: ${before}`);
+    for (const [who, login] of [[writer, 'writer'], [tagged, 'tagged'], [guest, 'guest'], [mate, 'mate']]) {
       const r = await call2('/api/me/account/delete', { method: 'POST', cookie: who.cookie, headers: origin, body: { confirm: login } });
       assert(r.status === 200, `delete ${login}: ${r.status} ${JSON.stringify(r.body)}`);
     }
+    const deleted = ['writer', 'tagged', 'guest', 'mate'];
 
-    await t('a deleted account is not offered, at once (thread author, recent contact, invitee)', async () => {
+    await t('a deleted account is not offered, at once (thread author, recent contact, invitee, teammate)', async () => {
       const now = await offered();
-      for (const login of ['writer', 'tagged', 'guest']) assert(!now.includes(login), `${login} still offered: ${now}`);
+      for (const login of deleted) assert(!now.includes(login), `${login} still offered: ${now}`);
       assert(now.includes('stays'), `a live account lost: ${now}`);
+    });
+
+    await t('answering a deleted account\'s thread does not offer it again', async () => {
+      await post(owner, 'gone-doc', 'thanks', thread.id);
+      const now = await offered();
+      assert(!now.includes('writer'), `writer offered after a reply to its thread: ${now}`);
+    });
+
+    await t('naming a deleted login on a public doc does not offer it again', async () => {
+      await post(owner, 'gone-other', 'ping @tagged @guest');
+      const now = await offered();
+      assert(!now.includes('tagged') && !now.includes('guest'), `offered after being named: ${now}`);
     });
 
     await t('nor after the sweep, where contacts and inboxes still name it', async () => {
       const DAY = 24 * 60 * 60 * 1000;
       for (const d of [1, 31, 32]) await worker.scheduled({ scheduledTime: Date.now() + d * DAY, cron: '23 * * * *' }, env2, ctx);
       const now = await offered();
-      for (const login of ['writer', 'tagged', 'guest']) assert(!now.includes(login), `${login} offered after the sweep: ${now}`);
+      for (const login of deleted) assert(!now.includes(login), `${login} offered after the sweep: ${now}`);
       assert(now.includes('stays'), `a live account lost: ${now}`);
     });
 
-    await t('a check that cannot be read offers nobody it could not check', async () => {
-      const get = env2.META.get.bind(env2.META);
-      env2.META.get = async (key, ...rest) => {
-        if (Array.isArray(key) ? key.some((k) => String(k).startsWith('account-deleted-identity:')) : String(key).startsWith('account-deleted-identity:')) throw new Error('kv down');
-        return get(key, ...rest);
-      };
-      try {
-        // Past the minute an isolate keeps what it read.
-        const realNow = Date.now;
-        Date.now = () => realNow() + 10 * 60 * 1000;
-        try {
-          const now = await offered();
-          assert(!now.includes('stays') && !now.includes('writer'), `offered without a check: ${now}`);
-        } finally { Date.now = realNow; }
-      } finally { env2.META.get = get; }
+    await t('an invite from before the deletion is not offered; one made after it is', async () => {
+      // Put back as it was before the deletion (the sweep took it out).
+      const m = JSON.parse(await env2.META.get('meta:gone-doc'));
+      m.access.allowed_users = ['guest'];
+      m.invited_at = { ...(m.invited_at || {}), guest: '2020-01-01T00:00:00.000Z' };
+      await env2.META.put('meta:gone-doc', JSON.stringify(m), { metadata: env2.META.metadata.get('meta:gone-doc') });
+      assert(!(await offered()).includes('guest'), 'an invite from before the deletion is offered');
+      m.invited_at.guest = new Date(Date.now() + 1000).toISOString();
+      await env2.META.put('meta:gone-doc', JSON.stringify(m), { metadata: env2.META.metadata.get('meta:gone-doc') });
+      const now = await directory();
+      const g = now.find((u) => u.login === 'guest');
+      assert(g && g.tags.includes('invited'), `a re-invite is not offered: ${JSON.stringify(now)}`);
     });
 
-    await t('the login\'s new holder is offered once they tag you after the deletion', async () => {
-      const again = await issue(worker, env2, 'tagged');
+    await t('a teammate holding a deleted login with another account is offered, under the new account\'s name', async () => {
+      const again = await issue(worker, env2, 'mate');
+      assert(again.account_id !== mate.account_id, 'same account');
+      await setName(again, 'New Mate');
+      await joinTeam(again);
+      const now = await directory();
+      const m = now.find((u) => u.login === 'mate');
+      assert(m && m.tags.includes('teammate'), `the new teammate is not offered: ${JSON.stringify(now)}`);
+      assert(m.name === 'New Mate', `name ${m.name}`);
+    });
+
+    await t('the login\'s new holder is offered once they tag you, under the new account\'s name', async () => {
+      const again = await issue(worker, env2, 'writer');
       await post(again, 'gone-other', 'back, @owner');
-      const now = await offered();
-      assert(now.includes('tagged'), `the new holder is not offered: ${now}`);
-      assert(!now.includes('writer') && !now.includes('guest'), `deleted offered: ${now}`);
+      const now = await directory();
+      const w = now.find((u) => u.login === 'writer');
+      assert(w, `the new holder is not offered: ${JSON.stringify(now)}`);
+      assert(w.name !== 'Old Writer', `the old account's name: ${w.name}`);
+      assert(!now.some((u) => u.login === 'tagged'), `tagged offered: ${JSON.stringify(now)}`);
+    });
+
+    await t('a check that cannot be read offers nobody it could not check, and says so', async () => {
+      const get = env2.META.get.bind(env2.META);
+      const isTomb = (k) => String(k).startsWith('account-deleted-identity:');
+      env2.META.get = async (key, ...rest) => {
+        if (Array.isArray(key) ? key.some(isTomb) : isTomb(key)) throw new Error('kv down');
+        return get(key, ...rest);
+      };
+      const warn = console.warn;
+      const warned = [];
+      console.warn = (line) => { warned.push(String(line)); };
+      const realNow = Date.now;
+      // Past the minute an isolate keeps what it read.
+      Date.now = () => realNow() + 10 * 60 * 1000;
+      try {
+        const now = await offered();
+        assert(!now.includes('stays') && !now.includes('writer'), `offered without a check: ${now}`);
+        const w = warned.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((x) => x && x.type === 'tdoc_deleted_check_unreadable');
+        assert(w && w.surface === 'mentions' && w.count > 0, `no warning: ${warned}`);
+        assert(!/stays|writer|owner/.test(JSON.stringify(w)), 'the warning names someone');
+      } finally { Date.now = realNow; console.warn = warn; env2.META.get = get; }
     });
   }
 
