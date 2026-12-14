@@ -6,6 +6,11 @@
 // screen. A sheet inside a prose doc keeps all three; its way back is a
 // breadcrumb, "Doc title / Tab" (Notion's full-page database), whose title
 // closes full screen, or on the sheet's own page opens the doc. Desktop and phone.
+// The sheet doc's page is the grid (Julie, 2026-12-13: "单独打开是纯表格",
+// no stacked scroll views): no title block above it (the shell's bar names
+// the doc; the sheet's note stays, one line on top), the grid filling the frame, and one scroller: the grid, both
+// ways; the frame's page does not scroll. A sheet embedded in a page is
+// unchanged: a compact live view inside that page.
 // TDOC_TEST_SCREENSHOTS=<dir> saves a screenshot of each state.
 const fs = require('fs');
 const os = require('os');
@@ -41,6 +46,12 @@ function waitForServer(port, timeout = 8000) {
   };
   const tab = (name, cell) => ({ name, columns: [{ name: 'Item', type: 'text' }, { name: 'Amount', type: 'number' }], rows: [{ id: `${name}-1`, cells: [cell, '12'] }] });
   writeDoc('budget', 'Budget', M.sheetDocumentHtml({ title: 'Budget', sheets: [tab('Spend', 'Rent'), tab('Income', 'Salary')] }));
+  // A sheet doc larger than any window both ways (as tdoc-new --from-csv
+  // makes one: a title, a note, the sheet), and a page that embeds it.
+  const wideCols = Array.from({ length: 17 }, (_, c) => ({ name: `Column ${c + 1}`, type: c ? 'number' : 'text' }));
+  const wideRows = Array.from({ length: 60 }, (_, r) => ({ id: `v${r + 1}`, cells: wideCols.map((col, c) => (c ? String((r + 1) * (c + 7)) : `Video ${r + 1}`)) }));
+  writeDoc('videos', 'Videos', M.sheetDocumentHtml({ title: 'Videos', note: 'Imported from videos.csv: 60 rows.', sheets: [{ name: 'videos', columns: wideCols, rows: wideRows }] }));
+  writeDoc('weekly', 'Weekly', `<!doctype html><html><head><meta charset="utf-8"><title>Weekly</title></head><body><main><h1>Weekly</h1><p>This week's numbers:</p><figure data-tdoc-embed="sheet" data-src="/d/videos" data-rows="4"><a href="/d/videos">Videos</a></figure><p>After the embed.</p></main></body></html>`);
   writeDoc('plan', 'Plan', `<!doctype html><html><head><meta charset="utf-8"><title>Plan</title></head><body><main><h1>Plan</h1><p>Before the table.</p>${M.tableHtml(tab('Runs', 'one'))}<p>After.</p></main></body></html>`);
 
   const port = await reservePort();
@@ -100,6 +111,7 @@ function waitForServer(port, timeout = 8000) {
 
     for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 820 }, false], ['phone', { width: 390, height: 844 }, true]]) {
       const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+      await context.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { sheetEmbeds: true }); });
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
@@ -112,7 +124,8 @@ function waitForServer(port, timeout = 8000) {
           assert(!c.expanded.on && !c.expanded.alone, `${url}: not the full-screen overlay: ${JSON.stringify(c.expanded)}`);
           assert(c.expanded.sheetOnly, `${url}: read as a sheet doc`);
           assert(!c.back && !c.alone && !c.close && !c.expand && !c.xhead, `${url}: no back / own-page / close / expand chrome: ${JSON.stringify(c)}`);
-          assert(c.title === 'Budget', `${url}: the doc's title heads the page: ${JSON.stringify(c.title)}`);
+          assert(c.title === '', `${url}: no title block: the shell's bar names the doc: ${JSON.stringify(c.title)}`);
+          assert(c.expanded.page, `${url}: the sheet is the page`);
           assert(JSON.stringify(c.tabs) === JSON.stringify(['Spend*', 'Income']), `${url}: both tabs, the first open: ${JSON.stringify(c.tabs)}`);
           await shot(page, `sheet-doc-${url.includes('?') ? 'sheet1' : url.includes('#') ? 'expand' : 'plain'}-${label}`);
         });
@@ -188,6 +201,68 @@ function waitForServer(port, timeout = 8000) {
         const href = await doc.evaluate(() => document.querySelector('.ts-xtitle a.ts-crumb-doc').getAttribute('href'));
         assert(/^\/d\/plan(?:\/v\/1)?(?:#|$)/.test(href), `the doc's title goes to the doc: ${href}`);
         await shot(page, `embedded-alone-${label}`);
+      });
+
+      await test(`${label}: a sheet doc's page has one scroller, the grid, filling the frame`, async () => {
+        await page.goto('about:blank');
+        const { doc } = await open(page, '/d/videos');
+        // The shell's page does not scroll either: the frame fills it.
+        const outer = await page.evaluate(() => { const se = document.scrollingElement; return se.scrollHeight - se.clientHeight; });
+        assert(outer <= 1, `the shell page does not scroll: ${outer}px`);
+        const read = () => doc.evaluate(() => {
+          const scrollers = [];
+          const root = document.scrollingElement;
+          if (root.scrollHeight > root.clientHeight + 1 && getComputedStyle(document.documentElement).overflowY !== 'hidden' && getComputedStyle(document.body).overflowY !== 'hidden') scrollers.push('page');
+          for (const el of document.body.querySelectorAll('*')) {
+            const st = getComputedStyle(el);
+            const y = el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(st.overflowY);
+            const x = el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(st.overflowX);
+            if ((x || y) && el.getClientRects().length) scrollers.push(el.className || el.tagName);
+          }
+          const grid = document.querySelector('.tdoc-sheet .ts-grid').getBoundingClientRect();
+          const h1 = document.querySelector('h1'), note = document.querySelector('.sheet-note');
+          return {
+            scrollers, gridBottom: grid.bottom, gridTop: grid.top, innerH: innerHeight, scrollY,
+            titleShown: !!h1 && h1.getClientRects().length > 0, noteBottom: note && note.getClientRects().length ? note.getBoundingClientRect().bottom : null,
+            headTop: document.querySelector('.tdoc-sheet .ts-head').getBoundingClientRect().top,
+          };
+        });
+        const before = await read();
+        assert(JSON.stringify(before.scrollers) === JSON.stringify(['ts-grid']), `the grid is the one scroller: ${JSON.stringify(before.scrollers)}`);
+        assert(!before.titleShown, 'no title block above the grid');
+        // The sheet's note (an import's line, Convert to Sheet's prose) stays, one line above the tabs.
+        assert(before.noteBottom != null && before.noteBottom < before.gridTop && before.noteBottom < 60, `the note, on top: ${before.noteBottom}`);
+        assert(before.gridTop < 200, `the grid starts near the top: ${before.gridTop}`);
+        assert(before.innerH - before.gridBottom <= 24 && before.gridBottom <= before.innerH, `the grid reaches the frame's bottom: ${before.gridBottom} of ${before.innerH}`);
+        // A wheel over the grid scrolls the grid, not the page; the header row stays.
+        const box = await page.locator('iframe[aria-label="Document content"]').boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        if (!mobile) await page.mouse.wheel(0, 600);
+        // The page asked to scroll stays put; the grid scrolls (a phone's swipe, a wheel without one).
+        await doc.evaluate(() => { window.scrollBy(0, 600); const g = document.querySelector('.tdoc-sheet .ts-grid'); if (!g.scrollTop) g.scrollTop = 600; g.scrollLeft = 300; });
+        await page.waitForTimeout(200);
+        const after = await read();
+        const grid = await doc.evaluate(() => { const g = document.querySelector('.tdoc-sheet .ts-grid'); return { top: g.scrollTop, left: g.scrollLeft }; });
+        assert(after.scrollY === 0, `the frame's page stays put: scrollY ${after.scrollY}`);
+        assert(grid.top > 0 && grid.left > 0, `the grid scrolls both ways: ${JSON.stringify(grid)}`);
+        assert(Math.abs(after.headTop - before.headTop) <= 1, `the header row stays: ${before.headTop} -> ${after.headTop}`);
+        await shot(page, `sheet-doc-page-${label}`);
+      });
+
+      await test(`${label}: a prose doc holding a sheet keeps its page; an embedded sheet still renders`, async () => {
+        await page.goto('about:blank');
+        let { doc } = await open(page, '/d/plan');
+        const plan = await doc.evaluate(() => ({ page: window.__tdocSheets.expanded().page, title: document.querySelector('h1').getClientRects().length > 0, cls: document.querySelector('.tdoc-sheet').className }));
+        assert(!plan.page && plan.title && !/is-page/.test(plan.cls), `a doc with prose is a doc: ${JSON.stringify(plan)}`);
+        await page.goto('about:blank');
+        await page.goto(`${base}/d/weekly`);
+        await page.frameLocator('iframe[aria-label="Document content"]').locator('h1').first().waitFor();
+        doc = page.frames().find((f) => f.url().includes('/frame'));
+        await doc.waitForFunction(() => window.__tdocSheetEmbeds && window.__tdocSheetEmbeds.list().length === 1 && window.__tdocSheetEmbeds.list()[0].state !== 'loading', null, { timeout: 15000 });
+        const embed = await doc.evaluate(() => ({ list: window.__tdocSheetEmbeds.list(), title: document.querySelector('h1').getClientRects().length > 0, viewer: !!document.querySelector('.tdoc-sheet.is-page') }));
+        assert(embed.list[0].state === 'live' && embed.list[0].rows === 4, `the embed is live: ${JSON.stringify(embed.list)}`);
+        assert(embed.title && !embed.viewer, `the embedding page is a doc: ${JSON.stringify(embed)}`);
+        await shot(page, `sheet-embed-page-${label}`);
       });
 
       await test(`${label}: no page errors`, async () => {

@@ -266,6 +266,19 @@
     '@media (min-width:900px){.tdoc-sheet.is-expanded{padding-right:56px}}',
     '.tdoc-sheet.is-expanded .ts-grid{flex:1 1 auto;min-height:0;width:100%;max-width:none}',
     '.tdoc-sheet.is-expanded .ts-tabs,.tdoc-sheet.is-expanded .ts-bar,.tdoc-sheet.is-expanded .ts-add-row{flex:none}',
+    // A sheet doc's own page (Julie, 2026-12-13: "单独打开是纯表格", no
+    // stacked scroll views): the grid is the page. It fills the frame below
+    // the shell's bar, with no title block above it and no reading column
+    // around it, and is the one thing that scrolls (both ways; its header
+    // row and frozen columns stay). The page itself does not scroll
+    // (setPage's style). Screen only: printed, the doc reads as before.
+    '@media screen{',
+    '.tdoc-sheet.is-page{flex:1 1 auto;min-height:0;width:auto;max-width:none;margin:0;display:flex;flex-direction:column;background:#fff;padding:10px max(16px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}',
+    '.tdoc-sheet.is-page .ts-grid{flex:1 1 auto;min-height:0;width:100%;max-width:none}',
+    '.tdoc-sheet.is-page .ts-tabs,.tdoc-sheet.is-page .ts-bar,.tdoc-sheet.is-page .ts-add-row{flex:none}',
+    '}',
+    // A gutter on the right for the page's comment pins, as in full screen.
+    '@media screen and (min-width:900px){.tdoc-sheet.is-page{padding-right:56px}}',
     '.ts-xhead{display:flex;align-items:center;gap:8px;min-height:36px;margin:0 0 8px}',
     '.ts-xhead[hidden],.tdoc-sheet.is-expanded .ts-tabs[hidden]{display:none!important}',
     // The breadcrumb, as a database opened full page reads in Notion: the
@@ -586,7 +599,8 @@
   var ui = {};
   // Full screen: on, opened as the sheet's own page (alone: its tab, 1-based),
   // whether the doc is nothing but the sheet, and the doc path from the shell.
-  var expand = { on: false, alone: 0, sheetOnly: false, embed: false, fit: false, path: '', scroll: null, style: null };
+  // page: a sheet doc's page, the grid filling the frame (setPage).
+  var expand = { on: false, alone: 0, sheetOnly: false, page: false, pageStyle: null, embed: false, fit: false, path: '', scroll: null, style: null };
   var sel = { r: 0, c: 0, r2: 0, c2: 0 };
   var config = { editing: false, canEditDoc: false, received: false };
   var undoStack = [], redoStack = [];
@@ -704,6 +718,11 @@
     host.parentNode.insertBefore(root, host);
     expand.sheetOnly = isSheetOnly();
     expand.embed = !expand.sheetOnly && isProseDoc();
+    // A sheet doc is a page of sheet: the grid fills the frame and is the
+    // one scroller. A sheet in a doc with anything else (a paragraph, an
+    // image, an embed) stays a block of that doc. The rule is the one My
+    // docs labels a doc "Sheet" by (shared/doc-type.mjs).
+    setPage(expand.sheetOnly);
     // Fitted to the reader (flat view, page width) only in a house-style doc
     // and not where the author opted out, as server/table-layout.js does.
     expand.fit = expand.embed && document.documentElement.getAttribute('data-tdoc-design') !== 'custom' &&
@@ -845,8 +864,8 @@
     // overlay scrollbars): measured once the widths above are in.
     var bar = ui.grid.offsetHeight ? Math.max(0, ui.grid.offsetHeight - ui.grid.clientHeight - 2) : (tab.totalW > ui.grid.clientWidth ? 14 : 0);
     var hgt = Math.min(HEAD_H + rowsH + footH() + 2 + bar, room);
-    // Full screen, the grid takes whatever the window leaves it.
-    ui.grid.style.height = expand.on ? '' : hgt + 'px';
+    // Full screen or a sheet doc's page, the grid takes whatever the window leaves it.
+    ui.grid.style.height = expand.on || expand.page ? '' : hgt + 'px';
   }
   function renderHead() {
     var tab = cur(), W = numW();
@@ -1450,7 +1469,7 @@
   // Full screen, the sheet spans the frame: its right edge is the column the
   // page's pins sit beside.
   hooks.articleRight = function () {
-    if (!book || !expand.on || !ui.grid) return 0;
+    if (!book || !(expand.on || expand.page) || !ui.grid) return 0;
     return Math.round(ui.grid.getBoundingClientRect().right);
   };
   // Bring a source element into view: its tab, its row, its cell selected.
@@ -3185,6 +3204,39 @@
     ui.alone.href = expand.path + '?sheet=' + (book.active + 1) + hash;
     ui.back.setAttribute('href', expand.path + hash);
   }
+  // A sheet doc's page: the grid fills the frame and nothing else scrolls.
+  // The page is one column the frame's height: the sheet's note (Convert
+  // to Sheet's prose, an import's line) on top as the author wrote it, then
+  // the grid taking the rest. The title is not drawn (the shell's bar names
+  // the doc), and the reading column around the sheet (its width, padding,
+  // a card's border) gives way: everything between <body> and the sheet is
+  // a plain flex column. A long note opened is capped and scrolls on its
+  // own rather than pushing the grid off the page. All by a provider style,
+  // never by an attribute on the author's content, which a Save or an
+  // export would keep.
+  function setPage(on) {
+    on = !!on;
+    if (on === expand.page) return;
+    expand.page = on;
+    ui.root.classList.toggle('is-page', on);
+    if (on) {
+      var chain = 'html body:has(.tdoc-sheet.is-page),html body :has(.tdoc-sheet.is-page)';
+      var notInViewer = ':not([data-tdoc-provider] *)';
+      expand.pageStyle = provider(document.createElement('style'));
+      expand.pageStyle.textContent = '@media screen{'
+        + 'html,body{height:100%!important;overflow:hidden!important;overscroll-behavior:none}'
+        + chain + '{display:flex!important;flex-direction:column!important;flex:1 1 auto!important;min-height:0!important;'
+        + 'width:auto!important;max-width:none!important;margin:0!important;padding:0!important;border:0!important;border-radius:0!important;box-shadow:none!important}'
+        + 'h1' + notInViewer + '{display:none!important}'
+        + '.sheet-note' + notInViewer + '{flex:none!important;max-height:40vh;overflow:auto;box-sizing:border-box;'
+        + 'margin:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))!important}'
+        + '}';
+      document.head.appendChild(expand.pageStyle);
+    } else if (expand.pageStyle) {
+      expand.pageStyle.remove();
+      expand.pageStyle = null;
+    }
+  }
   function setExpanded(on, quiet) {
     if (!book || on === expand.on || (on && !canExpand())) return;
     if (editor) commitEdit();
@@ -3306,7 +3358,7 @@
       book.tabs.push(readTab(t, o));
     });
     book.tabs = S.stripOrder(book.tabs); // [structure] data-order: the strip's order
-    if (!book.tabs.length) { ui.root.remove(); book = null; return; }
+    if (!book.tabs.length) { setPage(false); ui.root.remove(); book = null; return; }
     fxInit();
     book.active = Math.min(book.active, book.tabs.length - 1);
     renderAll();
@@ -3328,7 +3380,7 @@
     formula: function (t, r, c) { var tab = book && book.tabs[t]; return tab ? fxSource(tab, r, c) : null; },
     shown: function (t, r, c) { var tab = book && book.tabs[t]; return tab ? tab.index.cols[c].text[r] : null; },
     formulaStats: function () { return fm.wb ? Object.assign({}, fm.wb.stats) : null; },
-    expanded: function () { return { on: expand.on, alone: expand.alone, sheetOnly: expand.sheetOnly, embed: expand.embed, fit: expand.fit, flat: !!book && flatView() }; },
+    expanded: function () { return { on: expand.on, alone: expand.alone, sheetOnly: expand.sheetOnly, page: expand.page, embed: expand.embed, fit: expand.fit, flat: !!book && flatView() }; },
     // [structure] the active tab's outline, hidden and frozen state, as shown.
     structure: function () { return book ? S.describe(cur()) : null; },
   };
