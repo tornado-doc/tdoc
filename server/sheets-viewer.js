@@ -274,9 +274,7 @@
     // (setPage's style). Screen only: printed, the doc reads as before.
     '@media screen{',
     '.tdoc-sheet.is-page{position:fixed;left:0;right:0;bottom:0;top:var(--ts-page-top,0px);margin:0;display:flex;flex-direction:column;background:#fff;padding:10px max(16px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}',
-    // Its size comes from the page, never from its rows: contained, so a
-    // scroll frame that draws or measures rows lays out the grid alone.
-    '.tdoc-sheet.is-page .ts-grid{flex:1 1 auto;min-height:0;width:100%;max-width:none;contain:strict}',
+    '.tdoc-sheet.is-page .ts-grid{flex:1 1 auto;min-height:0;width:100%;max-width:none}',
     '.tdoc-sheet.is-page .ts-tabs,.tdoc-sheet.is-page .ts-bar,.tdoc-sheet.is-page .ts-add-row{flex:none}',
     '}',
     // A gutter on the right for the page's comment pins, as in full screen.
@@ -3242,11 +3240,28 @@
       };
       place(false);
       if (note && window.ResizeObserver) { expand.pageWatch = new ResizeObserver(function () { place(true); }); expand.pageWatch.observe(note); }
+      document.addEventListener('selectionchange', pageCaret);
+      pageCaret();
     } else {
+      document.removeEventListener('selectionchange', pageCaret);
       ui.root.style.removeProperty('--ts-page-top');
       if (expand.pageStyle) expand.pageStyle.remove();
       expand.pageStyle = null;
     }
+  }
+  // Edit mode puts the editor's caret at the start of the doc: in the title,
+  // which this page does not draw. A caret in hidden text cannot be typed
+  // into and made every frame that measures rows lay the page out again
+  // (10k wrapped rows: 20 ms a scroll frame became 120). A caret outside the
+  // sheet and its note is let go; a selection (a range) is never touched.
+  function pageCaret() {
+    if (!expand.page) return;
+    var s = window.getSelection && window.getSelection();
+    if (!s || !s.rangeCount || !s.isCollapsed) return;
+    var n = s.focusNode, el = n && (n.nodeType === 1 ? n : n.parentElement);
+    if (!el || ui.root.contains(el) || el.closest('[data-tdoc-provider], .sheet-note')) return;
+    if (!el.isContentEditable) return;
+    s.removeAllRanges();
   }
   function setExpanded(on, quiet) {
     if (!book || on === expand.on || (on && !canExpand())) return;
