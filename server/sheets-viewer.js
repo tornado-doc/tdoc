@@ -132,7 +132,7 @@
     // keyboard is (Edit mode keeps one blue mark, the selection).
     '.ts-head{position:sticky;top:0;z-index:4;display:flex;height:' + HEAD_H + 'px;background:var(--ts-head);border-bottom:1px solid #d9d9df}',
     '.ts-corner{position:sticky;left:0;z-index:2;flex:none;background:var(--ts-head);border-right:1px solid var(--ts-line)}',
-    '.ts-h{position:relative;flex:none;display:flex;align-items:center;gap:2px;padding:0 2px 0 8px;border-right:1px solid var(--ts-line);font-weight:600;min-width:0}',
+    '.ts-h{position:relative;flex:none;display:flex;align-items:center;gap:2px;padding:0 2px 0 8px;border-right:1px solid var(--ts-line);font-weight:600;min-width:0;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}',
     '.ts-h.is-first{position:sticky;z-index:2;background:var(--ts-head)}',
     '.ts-h.is-sel{background:#ececf0}',
     '.ts-hname{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:100%;border:0;background:transparent;padding:0;text-align:left;font-weight:600}',
@@ -826,7 +826,14 @@
   // its thread, the editor opening, lands where it was pressed), and the
   // grid scrolls by what they take above it, so the rows under the finger
   // stay put.
-  var pressing = false, pendingSync = false, syncTimer = null, quietScrollUntil = 0, scrolledAt = 0, glidedAt = 0;
+  var pressing = false, pendingSync = false, syncTimer = null, scrolledAt = 0, glidedAt = 0;
+  // A scroll this code makes (the grid resized under it, rows kept under the
+  // finger, a cell brought into view for its editor) lands where we put it:
+  // a scroll event there, within a moment, is ours, and leaves an open
+  // editor open. Any other is the reader's, and commits it.
+  var ourScroll = null;
+  function expectScroll() { ourScroll = { top: ui.grid.scrollTop, left: ui.grid.scrollLeft, until: Date.now() + 250 }; }
+  function isOurScroll() { var o = ourScroll; return !!o && Date.now() <= o.until && ui.grid.scrollTop === o.top && ui.grid.scrollLeft === o.left; }
   function syncReading(afterPress) {
     if (!ui.root) return;
     ui.root.classList.toggle('no-sel', !sel.touched);
@@ -837,14 +844,13 @@
     if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
     pendingSync = false;
     var top = afterPress === true ? ui.grid.getBoundingClientRect().top : 0;
-    // The scrolls this causes (the grid resizing, the compensation below)
-    // are ours, not the reader's: an editor the double-click opened stays open.
-    quietScrollUntil = Date.now() + 250;
     ui.root.classList.toggle('is-reading', on);
     if (book) renderTabs(); // a single tab's strip (and its +) comes and goes with it
-    if (afterPress !== true) return;
-    var shift = ui.grid.getBoundingClientRect().top - top;
-    if (shift) ui.grid.scrollTop += shift;
+    if (afterPress === true) {
+      var shift = ui.grid.getBoundingClientRect().top - top;
+      if (shift) ui.grid.scrollTop += shift;
+    }
+    expectScroll(); // where the grid now is (the resize's clamp, the shift): ours
   }
   function pressEnd() {
     if (!pressing) return;
@@ -1405,7 +1411,7 @@
     }
     // Brought into view for the editor about to open (a double-tap on a cell
     // half off the screen): that scroll is ours, and leaves the editor open.
-    if (g.scrollTop !== st || g.scrollLeft !== sl) quietScrollUntil = Date.now() + 250;
+    if (g.scrollTop !== st || g.scrollLeft !== sl) expectScroll();
     if (!renderBody()) paintSelection();
   }
   // The selection drawn on the rows already there. Redrawing the rows under
@@ -3010,7 +3016,7 @@
       var now = Date.now();
       if (now - scrolledAt < 60) glidedAt = now;
       scrolledAt = now;
-      if (editor && Date.now() > quietScrollUntil) commitEdit();
+      if (editor && !isOurScroll()) commitEdit();
       if (ticking) return;
       ticking = true;
       requestAnimationFrame(function () { ticking = false; renderBody(); placeOffscreen(); if (rulesExt) rulesExt.painted(); });
@@ -3023,7 +3029,30 @@
       var c = Number(b.getAttribute('data-c'));
       openMenu(b, totalItems(c), cur().data.columns[c].name + ' summary');
     });
+    // A long press on a column's header (a finger held still ~500ms) opens
+    // its menu, for whoever may edit the doc: on a phone, where the chevron
+    // is not drawn, the way in to the column's tools. A tap still sorts.
+    var hold = null, held = false;
+    function dropHold() { if (hold) { clearTimeout(hold.timer); hold = null; } }
+    ui.head.addEventListener('pointerdown', function (e) {
+      dropHold(); held = false;
+      if (e.pointerType !== 'touch' || !e.isPrimary || !config.canEditDoc) return;
+      var h = e.target.closest('.ts-h');
+      if (!h || e.target.closest('.ts-resize')) return;
+      var c = Number(h.getAttribute('data-c'));
+      hold = { id: e.pointerId, x: e.clientX, y: e.clientY, timer: setTimeout(function () {
+        hold = null; held = true;
+        columnMenu(c, h.querySelector('[data-act="menu"]') || h);
+      }, 500) };
+    });
+    ui.head.addEventListener('pointermove', function (e) { if (hold && e.pointerId === hold.id && (Math.abs(e.clientX - hold.x) > 10 || Math.abs(e.clientY - hold.y) > 10)) dropHold(); });
+    ['pointerup', 'pointercancel'].forEach(function (t) { ui.head.addEventListener(t, dropHold); });
+    ui.grid.addEventListener('scroll', dropHold, { passive: true });
+    // The press that opened the menu is not also a tap (a sort), nor the
+    // browser's own long-press menu.
+    ui.head.addEventListener('contextmenu', function (e) { if (held || hold) e.preventDefault(); });
     ui.head.addEventListener('click', function (e) {
+      if (held) { held = false; e.preventDefault(); e.stopPropagation(); return; }
       var b = e.target.closest('[data-act]');
       if (!b) return;
       e.preventDefault(); e.stopPropagation();
@@ -3147,8 +3176,12 @@
       touch = null;
       if (Math.abs(e.clientX - t.x) > 10 || Math.abs(e.clientY - t.y) > 10 || Date.now() - t.t > 600) return;
       if (ui.grid.scrollTop !== t.top || ui.grid.scrollLeft !== t.left) return;
-      stayPut = true;
-      try { cellDown(e); } finally { stayPut = false; }
+      // As a mouse's pick: within the press (this runs after the window's
+      // pressEnd), so the tools come back after it, rows kept under the finger.
+      var was = pressing;
+      pressing = true; stayPut = true;
+      try { cellDown(e); } finally { stayPut = false; pressing = was; }
+      if (!was) { pressing = true; pressEnd(); }
     }, true);
     function cellDown(e) {
       if (e.button !== 0) return;

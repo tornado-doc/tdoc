@@ -457,6 +457,68 @@ function waitForServer(port, timeout = 8000) {
         await ctx.close();
       });
 
+      // A phone has no chevrons: a long press on a header opens its menu for
+      // an editor; a tap still sorts.
+      if (mobile) await test(`${label}: an editor's long press on a column header opens its menu; a tap sorts`, async () => {
+        await page.goto('about:blank');
+        const { frame, doc } = await open(page, '/d/titles');
+        const cdp = await page.context().newCDPSession(page);
+        const h = await frame.locator('.ts-h[data-c="1"]').boundingBox();
+        const x = Math.round(h.x + 20), y = Math.round(h.y + h.height / 2);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 7 }] });
+        await page.waitForTimeout(800);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await frame.locator('[role="menu"]').waitFor({ timeout: 3000 });
+        await page.waitForTimeout(300);
+        assert(await frame.locator('[role="menu"]').isVisible(), 'the column menu stays open after the finger lifts');
+        assert((await doc.evaluate(() => window.__tdocSheets.tabs()[0].query.sort.length)) === 0, 'a long press does not sort');
+        await page.keyboard.press('Escape');
+        await doc.evaluate(() => document.activeElement && document.activeElement.blur());
+        await frame.locator('[role="menu"]').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+        await frame.locator('.ts-h[data-c="1"] .ts-hname').tap();
+        await doc.waitForFunction(() => window.__tdocSheets.tabs()[0].query.sort.length === 1, null, { timeout: 3000 });
+        await cdp.detach();
+      });
+
+      // A wide touch screen (a tablet) gets the tools back after a tap, as a
+      // mouse does: later, with the tapped row kept under the finger, and a
+      // double-tap edits the cell tapped.
+      if (!mobile) await test('tablet: a tap on a sheet page leaves the cell where it was; the tools come later; a double-tap edits that cell', async () => {
+        const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 }, isMobile: true, hasTouch: true });
+        await ctx.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { sheetEmbeds: true, modelessEdit: true }); });
+        const p = await ctx.newPage();
+        const { frame, doc } = await open(p, '/d/videos');
+        const cell = frame.locator('.ts-row[data-i="6"] .ts-c[data-c="2"]');
+        const reading = () => doc.evaluate(() => document.querySelector('.tdoc-sheet').classList.contains('is-reading'));
+        assert(await reading(), 'reading on load');
+        const b0 = await cell.boundingBox();
+        const x = Math.round(b0.x + 20), y = Math.round(b0.y + b0.height / 2);
+        await p.touchscreen.tap(x, y);
+        const b1 = await cell.boundingBox();
+        assert(await reading(), 'the tools wait until after the tap');
+        assert(Math.abs(b1.y - b0.y) <= 1, `the tapped cell stays put at the tap: ${b0.y} -> ${b1.y}`);
+        const s = await doc.evaluate(() => window.__tdocSheets.selection());
+        assert(s.touched && s.r === 6 && s.c === 2, `the tap picks the cell: ${JSON.stringify(s)}`);
+        await doc.waitForFunction(() => !document.querySelector('.tdoc-sheet').classList.contains('is-reading'), null, { timeout: 3000 });
+        await p.waitForTimeout(200);
+        const b2 = await cell.boundingBox();
+        assert(Math.abs(b2.y - b0.y) <= 1, `the tools came back with the cell kept under the finger: ${b0.y} -> ${b2.y}`);
+        // A double-tap, from reading again (a fresh load), edits the cell tapped.
+        await p.reload();
+        const again = await open(p, '/d/videos');
+        const c2 = again.frame.locator('.ts-row[data-i="6"] .ts-c[data-c="2"]');
+        const d = await c2.boundingBox();
+        await p.touchscreen.tap(Math.round(d.x + 20), Math.round(d.y + d.height / 2));
+        await p.waitForTimeout(80);
+        await p.touchscreen.tap(Math.round(d.x + 20), Math.round(d.y + d.height / 2));
+        await again.frame.locator('.ts-editor').waitFor({ timeout: 3000 });
+        const e = await again.doc.evaluate(() => window.__tdocSheets.selection());
+        assert(e.r === 6 && e.c === 2, `the double-tap edits the cell tapped: ${JSON.stringify(e)}`);
+        await p.waitForTimeout(700);
+        assert(await again.frame.locator('.ts-editor').count() === 1, 'the editor stays open as the tools come back');
+        await ctx.close();
+      });
+
       await test(`${label}: no page errors`, async () => {
         assert(!errors.length, errors.join('; '));
       });
