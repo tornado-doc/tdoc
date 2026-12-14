@@ -51,6 +51,10 @@ function waitForServer(port, timeout = 8000) {
   const wideCols = Array.from({ length: 17 }, (_, c) => ({ name: `Column ${c + 1}`, type: c ? 'number' : 'text' }));
   const wideRows = Array.from({ length: 60 }, (_, r) => ({ id: `v${r + 1}`, cells: wideCols.map((col, c) => (c ? String((r + 1) * (c + 7)) : `Video ${r + 1}`)) }));
   writeDoc('videos', 'Videos', M.sheetDocumentHtml({ title: 'Videos', note: 'Imported from videos.csv: 60 rows.', sheets: [{ name: 'videos', columns: wideCols, rows: wideRows }] }));
+  // Like a real import: 25 rows of long titles first, then 16 more columns.
+  const titleCols = [{ name: '标题', type: 'text' }, ...wideCols.slice(1)];
+  const titleRows = Array.from({ length: 25 }, (_, r) => ({ id: `t${r + 1}`, cells: titleCols.map((col, c) => (c ? String((r + 1) * (c + 3)) : `第${r + 1}个视频：程序员如何做出月营收四十万刀的App`)) }));
+  writeDoc('titles', 'Titles', M.sheetDocumentHtml({ title: 'Titles', sheets: [{ name: 'videos', columns: titleCols, rows: titleRows }] }));
   writeDoc('weekly', 'Weekly', `<!doctype html><html><head><meta charset="utf-8"><title>Weekly</title></head><body><main><h1>Weekly</h1><p>This week's numbers:</p><figure data-tdoc-embed="sheet" data-src="/d/videos" data-rows="4"><a href="/d/videos">Videos</a></figure><p>After the embed.</p></main></body></html>`);
   // Sheet docs the page must not take over (each would leave something
   // unseen under the fixed sheet), and one it must: a note holding an <h1>.
@@ -305,6 +309,214 @@ function waitForServer(port, timeout = 8000) {
         await doc.waitForFunction(() => !window.__tdocSheets.expanded().page);
         const after = await doc.evaluate(() => { const p = Array.from(document.querySelectorAll('p')).find((x) => x.textContent === 'Restored prose.'); const r = p.getBoundingClientRect(); return { shown: r.height > 0, cls: document.querySelector('.tdoc-sheet').className }; });
         assert(after.shown && !/is-page/.test(after.cls), `the restored prose is a doc's again: ${JSON.stringify(after)}`);
+      });
+
+      // Reading (Julie, 2026-12-14: "a sheet is just a sheet -- do you need
+      // this many features when reading?"): the page opens as a plain table.
+      // No cell picked on load, no strip for a single tab, no type marks or
+      // column menus, the search an icon; the first cell picked brings the
+      // tools back (and the picked cell's ring).
+      await test(`${label}: a sheet doc's page reads as a plain table until a cell is picked`, async () => {
+        await page.goto('about:blank');
+        const { frame, doc } = await open(page, '/d/videos');
+        const look = () => doc.evaluate(() => {
+          const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none' && getComputedStyle(el).opacity !== '0';
+          const ringed = Array.from(document.querySelectorAll('.tdoc-sheet .ts-c')).filter((c) => getComputedStyle(c).boxShadow !== 'none');
+          const search = document.querySelector('.tdoc-sheet .ts-search').getBoundingClientRect();
+          return {
+            reading: document.querySelector('.tdoc-sheet').classList.contains('is-reading'),
+            ringed: ringed.map((c) => c.textContent),
+            tabs: shown(document.querySelector('.tdoc-sheet .ts-tabs')),
+            // Out of sight, still named for a screen reader.
+            glyphs: Array.from(document.querySelectorAll('.tdoc-sheet .ts-glyph')).filter((g) => shown(g) && g.getBoundingClientRect().width > 1).length,
+            glyphNames: Array.from(document.querySelectorAll('.tdoc-sheet .ts-glyph')).filter((g) => g.getClientRects().length && g.getAttribute('aria-label')).length,
+            menus: Array.from(document.querySelectorAll('.tdoc-sheet .ts-h [data-act="menu"], .tdoc-sheet .ts-cmenu')).filter(shown).length,
+            search: Math.round(search.width),
+            active: document.activeElement && document.activeElement.className,
+          };
+        });
+        const before = await look();
+        assert(before.reading, `reading on load: ${JSON.stringify(before)}`);
+        assert(!before.ringed.length, `no cell selected on load: ${JSON.stringify(before.ringed)}`);
+        assert(!before.tabs, 'one tab: no tab strip');
+        assert(!before.glyphs && !before.menus, `no type marks or column menus: ${JSON.stringify(before)}`);
+        assert(before.glyphNames === 17, `the column types stay named for a screen reader: ${before.glyphNames}`);
+        assert(before.search <= 40, `the search is its icon: ${before.search}px`);
+        await shot(page, `sheet-doc-reading-${label}`);
+        if (!mobile) {
+          // A header's menu shows on its hover.
+          await frame.locator('.ts-h[data-c="1"]').hover();
+          assert(await doc.evaluate(() => getComputedStyle(document.querySelector('.ts-h[data-c="1"] [data-act="menu"]')).opacity === '1'), 'the column menu on hover');
+        }
+        // The search opens on a tap.
+        await frame.locator('.ts-search').click();
+        assert(await doc.evaluate(() => document.querySelector('.ts-search').getBoundingClientRect().width > 120), 'the search opens');
+        await doc.evaluate(() => document.activeElement.blur());
+        if (mobile) {
+          // A phone keeps reading: the tap picks the cell, and nothing moves.
+          const top0 = await doc.evaluate(() => document.querySelector('.ts-grid').getBoundingClientRect().top);
+          await frame.locator('.ts-row[data-i="1"] .ts-c[data-c="1"]').tap();
+          await page.waitForTimeout(700);
+          const after = await look();
+          const top1 = await doc.evaluate(() => document.querySelector('.ts-grid').getBoundingClientRect().top);
+          assert(after.reading && after.ringed.length === 1 && !after.glyphs && top0 === top1, `a phone's tap picks the cell and moves nothing: ${JSON.stringify(after)} ${top0} -> ${top1}`);
+        } else {
+          await frame.locator('.ts-row[data-i="1"] .ts-c[data-c="1"]').click();
+          // After the press (and a double-click's window): the tools are back.
+          await doc.waitForFunction(() => !document.querySelector('.tdoc-sheet').classList.contains('is-reading'), null, { timeout: 3000 });
+          const after = await look();
+          assert(!after.reading && after.ringed.length === 1 && after.glyphs > 0 && after.menus > 0, `a picked cell brings the tools back: ${JSON.stringify(after)}`);
+        }
+        // Two tabs keep their strip.
+        await page.goto('about:blank');
+        const { doc: two } = await open(page, '/d/budget');
+        assert(await two.evaluate(() => document.querySelector('.tdoc-sheet .ts-tabs').getClientRects().length > 0), 'two tabs: the strip');
+      });
+
+      if (mobile) await test(`${label}: for a reader the first column wraps rather than cut its text, leaving room for the next; an editor's Clip stays`, async () => {
+        const firstCol = (doc) => doc.evaluate(() => {
+          const c = document.querySelector('.ts-row[data-i="0"] .ts-c[data-c="0"]'), next = document.querySelector('.ts-row[data-i="0"] .ts-c[data-c="1"]');
+          return { wrap: c.classList.contains('is-wrap'), w: c.getBoundingClientRect().width, nextLeft: next.getBoundingClientRect().left, inner: innerWidth };
+        });
+        const reader = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+        await reader.route(/\/d\/videos(\?.*)?$/, async (route) => {
+          const response = await route.fetch();
+          const body = (await response.text()).replace(/window\.__TDOC_SHELL__ = (.*?);<\/script>/, (_, json) => `window.__TDOC_SHELL__ = ${JSON.stringify({ ...JSON.parse(json), canEdit: false })};</script>`);
+          await route.fulfill({ response, body });
+        });
+        const readerPage = await reader.newPage();
+        const { doc: rdoc } = await open(readerPage, '/d/videos');
+        const col = await firstCol(rdoc);
+        assert(col.wrap && col.w >= 120 && col.nextLeft < col.inner - 60, `wrapped, the next column in view: ${JSON.stringify(col)}`);
+        await reader.close();
+        await page.goto('about:blank');
+        const { doc } = await open(page, '/d/videos');
+        assert(!(await firstCol(doc)).wrap, 'an editor\'s first column is as the doc has it');
+      });
+
+      // A phone, signed in as the owner (an editor), modeless or not: no
+      // sheet editing chrome, not even with a cell picked; one scroller, the
+      // grid, whose header row and first column stay; a swipe picks nothing.
+      if (mobile) for (const modelessEdit of [true, false]) await test(`${label}: an editor's phone (modelessEdit ${modelessEdit}) shows no editing chrome, scrolls one grid with its header and first column fixed, and a swipe picks nothing`, async () => {
+        const ctx = await browser.newContext({ viewport, isMobile: true, hasTouch: true });
+        await ctx.addInitScript((m) => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { sheetEmbeds: true, modelessEdit: m }); }, modelessEdit);
+        const p = await ctx.newPage();
+        const errs = [];
+        p.on('pageerror', (error) => errs.push(error.message));
+        const { frame, doc } = await open(p, '/d/titles');
+        const tools = () => doc.evaluate(() => {
+          const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).opacity !== '0';
+          const any = (q) => Array.from(document.querySelectorAll(q)).some(shown);
+          return { fbar: any('.ts-fbar'), tabAdd: any('.ts-tab-add'), note: any('.ts-bar > .ts-note'), addRow: any('.ts-add-row'), addCol: any('[data-act="addcol"]'), grips: any('.ts-rresize') };
+        });
+        const none = (t) => !Object.values(t).some(Boolean);
+        const before = await tools();
+        assert(none(before), `no editing chrome on load: ${JSON.stringify(before)}`);
+        const at = () => doc.evaluate(() => {
+          const g = document.querySelector('.ts-grid'), s = window.__tdocSheets.selection();
+          return { top: g.getBoundingClientRect().top, headTop: document.querySelector('.ts-head').getBoundingClientRect().top, sel: s.touched ? `${s.r},${s.c}` : null, st: g.scrollTop, sl: g.scrollLeft };
+        });
+        const start = await at();
+        // A finger dragged up and one dragged sideways pick nothing (whether
+        // the browser pans for them or not), and nothing moves.
+        const cdp = await ctx.newCDPSession(p);
+        const box = await p.locator('iframe[aria-label="Document content"]').boundingBox();
+        const x = Math.round(box.x + box.width * 0.7), y = Math.round(box.y + box.height * 0.6);
+        for (const [dx, dy] of [[0, -18], [-14, 0]]) {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+          for (let k = 1; k <= 8; k++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + k * dx, y: y + k * dy, id: 1 }] });
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        }
+        await p.waitForTimeout(300);
+        const dragged = await at();
+        assert(dragged.sel === null, `a drag picks no cell: ${dragged.sel}`);
+        // The grid is the one scroller: scrolled both ways, the header row
+        // and the grid stay put, and neither page moves.
+        await doc.evaluate(() => { const g = document.querySelector('.ts-grid'); g.scrollTop = 200; g.scrollLeft = 400; });
+        await p.waitForTimeout(300);
+        const swiped = await at();
+        assert(swiped.st > 0 && swiped.sl > 0, `the grid scrolls both ways: ${JSON.stringify(swiped)}`);
+        assert(swiped.headTop === start.headTop && swiped.top === start.top, `the header row and the grid stay put: ${JSON.stringify([start, swiped])}`);
+        assert(await p.evaluate(() => document.scrollingElement.scrollTop) === 0 && await doc.evaluate(() => scrollY) === 0, 'neither page scrolls');
+        // The first column is fixed: a visible row's first cell sits right of the row numbers.
+        const first = await doc.evaluate(() => {
+          const row = Array.from(document.querySelectorAll('.ts-row')).find((r) => { const b = r.getBoundingClientRect(); return b.top > 120 && b.bottom < innerHeight - 40; });
+          const c0 = row.querySelector('.ts-c[data-c="0"]'), n = row.querySelector('.ts-n');
+          return { i: row.getAttribute('data-i'), left: c0.getBoundingClientRect().left, nRight: n.getBoundingClientRect().right };
+        });
+        assert(Math.abs(first.left - first.nRight) <= 1, `the first column stays at the left: ${JSON.stringify(first)}`);
+        // A tap picks the cell; still no chrome, nothing moves.
+        await frame.locator(`.ts-row[data-i="${first.i}"] .ts-c[data-c="0"]`).tap();
+        await p.waitForTimeout(700);
+        const tapped = await at(), after = await tools();
+        assert(tapped.sel === `${first.i},0`, `the tap picks the cell: ${tapped.sel}`);
+        assert(none(after), `no editing chrome after a tap: ${JSON.stringify(after)}`);
+        assert(tapped.top === start.top && tapped.st === swiped.st && tapped.sl === swiped.sl, `nothing moves on a tap: ${JSON.stringify([swiped, tapped])}`);
+        await shot(p, `sheet-doc-phone-editor-${modelessEdit ? 'modeless' : 'classic'}`);
+        assert(!errs.length, errs.join('; '));
+        await ctx.close();
+      });
+
+      // A phone has no chevrons: a long press on a header opens its menu for
+      // an editor; a tap still sorts.
+      if (mobile) await test(`${label}: an editor's long press on a column header opens its menu; a tap sorts`, async () => {
+        await page.goto('about:blank');
+        const { frame, doc } = await open(page, '/d/titles');
+        const cdp = await page.context().newCDPSession(page);
+        const h = await frame.locator('.ts-h[data-c="1"]').boundingBox();
+        const x = Math.round(h.x + 20), y = Math.round(h.y + h.height / 2);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 7 }] });
+        await page.waitForTimeout(800);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await frame.locator('[role="menu"]').waitFor({ timeout: 3000 });
+        await page.waitForTimeout(300);
+        assert(await frame.locator('[role="menu"]').isVisible(), 'the column menu stays open after the finger lifts');
+        assert((await doc.evaluate(() => window.__tdocSheets.tabs()[0].query.sort.length)) === 0, 'a long press does not sort');
+        await page.keyboard.press('Escape');
+        await doc.evaluate(() => document.activeElement && document.activeElement.blur());
+        await frame.locator('[role="menu"]').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+        await frame.locator('.ts-h[data-c="1"] .ts-hname').tap();
+        await doc.waitForFunction(() => window.__tdocSheets.tabs()[0].query.sort.length === 1, null, { timeout: 3000 });
+        await cdp.detach();
+      });
+
+      // A wide touch screen (a tablet) gets the tools back after a tap, as a
+      // mouse does: later, with the tapped row kept under the finger, and a
+      // double-tap edits the cell tapped.
+      if (!mobile) await test('tablet: a tap on a sheet page leaves the cell where it was; the tools come later; a double-tap edits that cell', async () => {
+        const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 }, isMobile: true, hasTouch: true });
+        await ctx.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { sheetEmbeds: true, modelessEdit: true }); });
+        const p = await ctx.newPage();
+        const { frame, doc } = await open(p, '/d/videos');
+        const cell = frame.locator('.ts-row[data-i="6"] .ts-c[data-c="2"]');
+        const reading = () => doc.evaluate(() => document.querySelector('.tdoc-sheet').classList.contains('is-reading'));
+        assert(await reading(), 'reading on load');
+        const b0 = await cell.boundingBox();
+        const x = Math.round(b0.x + 20), y = Math.round(b0.y + b0.height / 2);
+        await p.touchscreen.tap(x, y);
+        const b1 = await cell.boundingBox();
+        assert(await reading(), 'the tools wait until after the tap');
+        assert(Math.abs(b1.y - b0.y) <= 1, `the tapped cell stays put at the tap: ${b0.y} -> ${b1.y}`);
+        const s = await doc.evaluate(() => window.__tdocSheets.selection());
+        assert(s.touched && s.r === 6 && s.c === 2, `the tap picks the cell: ${JSON.stringify(s)}`);
+        await doc.waitForFunction(() => !document.querySelector('.tdoc-sheet').classList.contains('is-reading'), null, { timeout: 3000 });
+        await p.waitForTimeout(200);
+        const b2 = await cell.boundingBox();
+        assert(Math.abs(b2.y - b0.y) <= 1, `the tools came back with the cell kept under the finger: ${b0.y} -> ${b2.y}`);
+        // A double-tap, from reading again (a fresh load), edits the cell tapped.
+        await p.reload();
+        const again = await open(p, '/d/videos');
+        const c2 = again.frame.locator('.ts-row[data-i="6"] .ts-c[data-c="2"]');
+        const d = await c2.boundingBox();
+        await p.touchscreen.tap(Math.round(d.x + 20), Math.round(d.y + d.height / 2));
+        await p.waitForTimeout(80);
+        await p.touchscreen.tap(Math.round(d.x + 20), Math.round(d.y + d.height / 2));
+        await again.frame.locator('.ts-editor').waitFor({ timeout: 3000 });
+        const e = await again.doc.evaluate(() => window.__tdocSheets.selection());
+        assert(e.r === 6 && e.c === 2, `the double-tap edits the cell tapped: ${JSON.stringify(e)}`);
+        await p.waitForTimeout(700);
+        assert(await again.frame.locator('.ts-editor').count() === 1, 'the editor stays open as the tools come back');
+        await ctx.close();
       });
 
       await test(`${label}: no page errors`, async () => {

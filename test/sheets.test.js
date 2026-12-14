@@ -191,7 +191,7 @@ async function t(name, fn) {
     assert.deepEqual(s.rows[0].cells[5], ['red', 'blue']);
     assert.deepEqual(s.rows[2].cells, ['C', '', '', '', '', []]);
     assert(/<table data-tdoc-sheet data-name="my scores">/.test(out.html));
-    assert(/Imported from my_scores.csv: 3 rows\./.test(out.html));
+    assert(!/Imported from/.test(out.html), "no import note in the doc");
   });
 
   await t('import: friendly errors for wrong type, size and emptiness', async () => {

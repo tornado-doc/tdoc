@@ -105,6 +105,10 @@
   .tdoc-bar .ui-btn.ui-btn-icon.tdoc-star-btn { color: var(--td-muted); flex-shrink: 0; }
   .tdoc-bar .ui-btn.ui-btn-icon.tdoc-star-btn:hover:not(:disabled),
   .tdoc-bar .ui-btn.ui-btn-icon.tdoc-star-btn.is-starred { color: #f5a623; }
+  /* A phone (≤480px) keeps the title and two buttons in the bar (Julie,
+     2026-12-14: the bar was crammed); the star is a row of ⋯ (or of the
+     title's menu in layout B) there. */
+  @media (max-width: 480px) { .tdoc-bar .ui-btn.ui-btn-icon.tdoc-star-btn { display: none; } }
   .tdoc-bar button:disabled { opacity: 0.5; cursor: not-allowed; }
   .tdoc-bar button svg { flex-shrink: 0; }
 
