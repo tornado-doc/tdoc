@@ -133,7 +133,9 @@ function waitForServer(port, timeout = 8000) {
           await chooseMode(page, 'Edit');
           await frame.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
           await page.locator('.tdoc-editor-toolbar').waitFor();
-          await page.frameLocator('iframe[aria-label="Document content"]').getByRole('button', { name: 'Add row' }).waitFor();
+          // A phone has no sheet editing chrome (no Add row): Edit is there all the same.
+          if (mobile) assert(!(await page.frameLocator('iframe[aria-label="Document content"]').getByRole('button', { name: 'Add row' }).isVisible()), `${url}: a phone has no Add row`);
+          else await page.frameLocator('iframe[aria-label="Document content"]').getByRole('button', { name: 'Add row' }).waitFor();
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `top-bar-sheet-${url.includes('?') ? 'alone' : 'expanded'}-${label}.png`) });
           await chooseMode(page, 'Comment');
         }
