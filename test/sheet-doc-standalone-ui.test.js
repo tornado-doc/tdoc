@@ -52,6 +52,13 @@ function waitForServer(port, timeout = 8000) {
   const wideRows = Array.from({ length: 60 }, (_, r) => ({ id: `v${r + 1}`, cells: wideCols.map((col, c) => (c ? String((r + 1) * (c + 7)) : `Video ${r + 1}`)) }));
   writeDoc('videos', 'Videos', M.sheetDocumentHtml({ title: 'Videos', note: 'Imported from videos.csv: 60 rows.', sheets: [{ name: 'videos', columns: wideCols, rows: wideRows }] }));
   writeDoc('weekly', 'Weekly', `<!doctype html><html><head><meta charset="utf-8"><title>Weekly</title></head><body><main><h1>Weekly</h1><p>This week's numbers:</p><figure data-tdoc-embed="sheet" data-src="/d/videos" data-rows="4"><a href="/d/videos">Videos</a></figure><p>After the embed.</p></main></body></html>`);
+  // Sheet docs the page must not take over (each would leave something
+  // unseen under the fixed sheet), and one it must: a note holding an <h1>.
+  const sheetPage = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body><main>${body}</main></body></html>`;
+  writeDoc('notes-h1', 'Notes h1', sheetPage('Notes h1', `<h1>Notes h1</h1><details class="sheet-note" open><summary>Notes</summary><h1>Background</h1><p>Folded prose.</p></details>${M.tableHtml(tab('Runs', 'one'))}`));
+  writeDoc('two-notes', 'Two notes', sheetPage('Two notes', `<h1>Two notes</h1><p class="sheet-note">First note.</p>${M.tableHtml(tab('A', 'one'))}<p class="sheet-note">Second note.</p>${M.tableHtml(tab('B', 'two'))}`));
+  writeDoc('labelled', 'Labelled', sheetPage('Labelled', `<h1>Labelled</h1>${M.tableHtml(tab('A', 'one'))}<h1>Second label</h1>${M.tableHtml(tab('B', 'two'))}`));
+  writeDoc('ruled', 'Ruled', sheetPage('Ruled', `<h1>Ruled</h1>${M.tableHtml(tab('A', 'one'))}<hr>${M.tableHtml(tab('B', 'two'))}`));
   writeDoc('plan', 'Plan', `<!doctype html><html><head><meta charset="utf-8"><title>Plan</title></head><body><main><h1>Plan</h1><p>Before the table.</p>${M.tableHtml(tab('Runs', 'one'))}<p>After.</p></main></body></html>`);
 
   const port = await reservePort();
@@ -263,6 +270,41 @@ function waitForServer(port, timeout = 8000) {
         assert(embed.list[0].state === 'live' && embed.list[0].rows === 4, `the embed is live: ${JSON.stringify(embed.list)}`);
         assert(embed.title && !embed.viewer, `the embedding page is a doc: ${JSON.stringify(embed)}`);
         await shot(page, `sheet-embed-page-${label}`);
+      });
+
+      await test(`${label}: only the title hides; a second note, a second <h1> or an <hr> keeps the doc layout`, async () => {
+        const state = (doc) => doc.evaluate(() => ({
+          page: window.__tdocSheets.expanded().page,
+          h1s: Array.from(document.querySelectorAll('h1')).filter((h) => !h.closest('[data-tdoc-provider]')).map((h) => `${h.textContent}:${h.getClientRects().length > 0}`),
+          notes: Array.from(document.querySelectorAll('.sheet-note')).map((n) => getComputedStyle(n).position),
+          scrolls: document.scrollingElement.scrollHeight > document.scrollingElement.clientHeight && getComputedStyle(document.documentElement).overflowY !== 'hidden',
+        }));
+        await page.goto('about:blank');
+        let { doc } = await open(page, '/d/notes-h1');
+        let c = await state(doc);
+        assert(c.page && JSON.stringify(c.h1s) === JSON.stringify(['Notes h1:false', 'Background:true']), `the title hides, the note's own heading shows: ${JSON.stringify(c)}`);
+        for (const slug of ['two-notes', 'labelled', 'ruled']) {
+          await page.goto('about:blank');
+          ({ doc } = await open(page, `/d/${slug}`));
+          c = await state(doc);
+          assert(!c.page && c.notes.every((pos) => pos !== 'fixed') && c.h1s.every((h) => h.endsWith(':true')), `${slug}: the doc layout, everything shown: ${JSON.stringify(c)}`);
+        }
+      });
+
+      await test(`${label}: a restored draft with prose leaves the page; printed, the grid keeps its height`, async () => {
+        await page.goto('about:blank');
+        const { doc } = await open(page, '/d/videos');
+        // Printed: the doc as before, the grid as tall as it was (not every row).
+        await page.emulateMedia({ media: 'print' });
+        const printed = await doc.evaluate(() => { const g = document.querySelector('.tdoc-sheet .ts-grid'); return { h: g.getBoundingClientRect().height, pos: getComputedStyle(document.querySelector('.tdoc-sheet')).position, title: document.querySelector('h1').getClientRects().length > 0 }; });
+        await page.emulateMedia({ media: 'screen' });
+        assert(printed.pos !== 'fixed' && printed.title && printed.h > 100 && printed.h < 900, `print: ${JSON.stringify(printed)}`);
+        // Edit mode restores a draft that has a paragraph: the page decides again.
+        await doc.evaluate(() => { const p = document.createElement('p'); p.textContent = 'Restored prose.'; document.querySelector('main').appendChild(p); });
+        await page.evaluate(() => document.querySelector('iframe[aria-label="Document content"]').contentWindow.postMessage({ source: 'tdoc-shell', type: 'tdoc:editRestore' }, '*'));
+        await doc.waitForFunction(() => !window.__tdocSheets.expanded().page);
+        const after = await doc.evaluate(() => { const p = Array.from(document.querySelectorAll('p')).find((x) => x.textContent === 'Restored prose.'); const r = p.getBoundingClientRect(); return { shown: r.height > 0, cls: document.querySelector('.tdoc-sheet').className }; });
+        assert(after.shown && !/is-page/.test(after.cls), `the restored prose is a doc's again: ${JSON.stringify(after)}`);
       });
 
       await test(`${label}: no page errors`, async () => {

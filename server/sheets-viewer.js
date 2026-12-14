@@ -274,7 +274,7 @@
     // (setPage's style). Screen only: printed, the doc reads as before.
     '@media screen{',
     '.tdoc-sheet.is-page{position:fixed;left:0;right:0;bottom:0;top:var(--ts-page-top,0px);margin:0;display:flex;flex-direction:column;background:#fff;padding:10px max(16px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}',
-    '.tdoc-sheet.is-page .ts-grid{flex:1 1 auto;min-height:0;width:100%;max-width:none}',
+    '.tdoc-sheet.is-page .ts-grid{flex:1 1 auto;min-height:0;height:auto!important;width:100%;max-width:none}',
     '.tdoc-sheet.is-page .ts-tabs,.tdoc-sheet.is-page .ts-bar,.tdoc-sheet.is-page .ts-add-row{flex:none}',
     '}',
     // A gutter on the right for the page's comment pins, as in full screen.
@@ -722,7 +722,7 @@
     // one scroller. A sheet in a doc with anything else (a paragraph, an
     // image, an embed) stays a block of that doc. The rule is the one My
     // docs labels a doc "Sheet" by (shared/doc-type.mjs).
-    setPage(expand.sheetOnly);
+    setPage(pageOk());
     // Fitted to the reader (flat view, page width) only in a house-style doc
     // and not where the author opted out, as server/table-layout.js does.
     expand.fit = expand.embed && document.documentElement.getAttribute('data-tdoc-design') !== 'custom' &&
@@ -865,7 +865,9 @@
     var bar = ui.grid.offsetHeight ? Math.max(0, ui.grid.offsetHeight - ui.grid.clientHeight - 2) : (tab.totalW > ui.grid.clientWidth ? 14 : 0);
     var hgt = Math.min(HEAD_H + rowsH + footH() + 2 + bar, room);
     // Full screen or a sheet doc's page, the grid takes whatever the window leaves it.
-    ui.grid.style.height = expand.on || expand.page ? '' : hgt + 'px';
+    // A sheet doc's page sizes it by CSS on screen (setPage); this height
+    // stays for print, as before.
+    ui.grid.style.height = expand.on ? '' : hgt + 'px';
   }
   function renderHead() {
     var tab = cur(), W = numW();
@@ -3214,6 +3216,33 @@
   // the author's wrappers: a :has() chain made every scroll frame slower.
   // All by a provider style and the viewer's own element, never by an
   // attribute on the author's content, which a Save or an export would keep.
+  // Which doc gets that page: a sheet doc (isSheetOnly) whose only visible
+  // parts are its sheets, one title (the first <h1> outside the note) and
+  // at most one note. A second <h1> (a label between two sheets), a second
+  // note, or anything the sheet-only rule lets by that still draws a box
+  // (an <hr>, a <button>, an <audio>, an <object>...) would sit under the
+  // fixed sheet, unseen: such a doc keeps the doc layout.
+  function pageOk() {
+    if (!isSheetOnly()) return false;
+    var mine = function (el) { return !el.closest('[data-tdoc-provider]'); };
+    var notes = Array.prototype.filter.call(document.querySelectorAll('.sheet-note'), function (n) { return mine(n) && !(n.parentElement && n.parentElement.closest('.sheet-note')); });
+    if (notes.length > 1) return false;
+    var titles = Array.prototype.filter.call(document.querySelectorAll('h1'), function (t) { return mine(t) && !t.closest('.sheet-note'); });
+    if (titles.length > 1) return false;
+    var parts = SEL + ',[data-tdoc-provider],.sheet-note,h1';
+    var drawn = false;
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
+      acceptNode: function (el) {
+        if (el.matches(parts + ',script,style,template,noscript')) return NodeFilter.FILTER_REJECT;
+        if (el.querySelector(parts)) return NodeFilter.FILTER_SKIP; // a wrapper: look inside
+        var r = el.getBoundingClientRect();
+        if (r.width * r.height > 0) drawn = true;
+        return NodeFilter.FILTER_REJECT;
+      },
+    });
+    while (!drawn && walker.nextNode()) { /* acceptNode decides */ }
+    return !drawn;
+  }
   function setPage(on) {
     on = !!on;
     if (on === expand.page) return;
@@ -3221,12 +3250,14 @@
     ui.root.classList.toggle('is-page', on);
     if (expand.pageWatch) { expand.pageWatch.disconnect(); expand.pageWatch = null; }
     if (on) {
-      var notInViewer = ':not([data-tdoc-provider] *)';
+      // The title only: an <h1> inside the note is the note's (pageOk lets
+      // no other through).
+      var notInViewer = ':not([data-tdoc-provider] *):not(.sheet-note *)';
       expand.pageStyle = provider(document.createElement('style'));
       expand.pageStyle.textContent = '@media screen{'
         + 'html,body{overflow:hidden!important;overscroll-behavior:none}'
         + 'h1' + notInViewer + '{display:none!important}'
-        + '.sheet-note' + notInViewer + '{position:fixed!important;top:0!important;left:0!important;right:0!important;max-height:40vh;overflow:auto;box-sizing:border-box;'
+        + '.sheet-note:not([data-tdoc-provider] *){position:fixed!important;top:0!important;left:0!important;right:0!important;max-height:40vh;overflow:auto;box-sizing:border-box;'
         + 'margin:0!important;padding:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))!important;background:#fff}'
         + '}';
       document.head.appendChild(expand.pageStyle);
@@ -3387,6 +3418,11 @@
     if (!book.tabs.length) { setPage(false); ui.root.remove(); book = null; return; }
     fxInit();
     book.active = Math.min(book.active, book.tabs.length - 1);
+    // The restored draft may hold more than the sheet (or less): decide the
+    // page again, its note and title read afresh.
+    expand.sheetOnly = isSheetOnly();
+    setPage(false);
+    setPage(pageOk());
     renderAll();
   }
   var resizeTimer = null;
