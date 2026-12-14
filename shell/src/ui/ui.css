@@ -257,6 +257,7 @@ button.tdoc-pin {
 }
 
 .tdoc-mobile-overflow-only,
+.tdoc-phone-overflow-only,
 .tdoc-mobile-menu-label {
   display: none !important;
 }
@@ -291,6 +292,13 @@ button.tdoc-pin {
   .tdoc-mobile-overflow-only { display: flex !important; }
   .tdoc-mobile-menu-label { display: block !important; }
 }
+/* A phone's bar keeps the title and two buttons (Share and ⋯, or the
+   avatar in layout B); what else it had (the star) is a row here. */
+@media (max-width: 480px) {
+  .tdoc-phone-overflow-only { display: flex !important; }
+}
+/* Starred: My docs' star colour, as on the bar's star. */
+.ui-menu-item[data-action="star"][aria-checked="true"] svg { color: #f5a623; }
 
 .ui-menu-item[data-highlighted] {
   background: #f0f1f4;

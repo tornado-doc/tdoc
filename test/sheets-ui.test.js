@@ -751,7 +751,13 @@ ${M.tableHtml({ name: 'Inventory', columns: [{ name: 'Item', type: 'text' }, { n
       });
       assert(m.overflow <= 1, `page scrolls sideways: ${JSON.stringify(m)}`);
       assert(m.gridRight <= m.vw + 1 && m.gridScrolls, JSON.stringify(m));
-      assert(m.searchW >= m.gridW - 2, `search spans the width: ${JSON.stringify(m)}`);
+      // A sheet doc's page opens reading (sheet-doc-standalone-ui): the
+      // search is its icon; pressed, it spans the width.
+      assert(m.searchW <= 40, `search is its icon while reading: ${JSON.stringify(m)}`);
+      await f.locator('.ts-search').tap();
+      const opened = await frame.evaluate(() => document.querySelector('.ts-search').getBoundingClientRect().width);
+      assert(opened >= m.gridW - 100, `search spans the row (beside the count) once pressed: ${opened} of ${m.gridW}`);
+      await frame.evaluate(() => document.activeElement.blur());
       await f.locator('.ts-row[data-i="1"] .ts-c[data-c="0"]').tap();
       const s = await frame.evaluate(() => window.__tdocSheets.selection());
       assert(s.r === 1 && s.c === 0, JSON.stringify(s));
@@ -1020,13 +1026,14 @@ ${M.tableHtml({ name: 'Inventory', columns: [{ name: 'Item', type: 'text' }, { n
         await frame.waitForFunction(() => window.__tdocSheets.expanded().on);
         await p.waitForTimeout(150);
         m = await measure(frame);
-        assert(m.grid && !m.flat && m.search > 150, `${name}: full screen is the grid: ${JSON.stringify(m)}`);
+        // Full screen and a sheet doc's page open reading (sheet-doc-standalone-ui): the search is its icon.
+        assert(m.grid && !m.flat && m.search <= 30, `${name}: full screen is the grid: ${JSON.stringify(m)}`);
         await f.getByRole('button', { name: 'Close full screen (Esc)' }).click();
         await frame.waitForFunction(() => !window.__tdocSheets.expanded().on && window.__tdocSheets.expanded().flat);
         // A sheet doc is unchanged.
         const sheetFrame = await open('tracker', '', p);
         m = await measure(sheetFrame);
-        assert(!m.x.embed && m.x.sheetOnly && m.grid && !m.flat && m.search > 200, `${name}: a sheet doc is unchanged: ${JSON.stringify(m)}`);
+        assert(!m.x.embed && m.x.sheetOnly && m.grid && !m.flat && m.search <= 30, `${name}: a sheet doc is the grid: ${JSON.stringify(m)}`);
         if (vp) await ctx.close();
       }
     });

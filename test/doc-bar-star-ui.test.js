@@ -6,7 +6,8 @@
 // Starred, and one starred from My docs boots filled. Optimistic, put back
 // when the server refuses. Signed-in viewers only; a logged-out reader sees
 // no star. Every doc surface that shares the bar (doc, sheet, slides),
-// desktop and phone (in the title row, right after the title).
+// desktop (in the title row, right after the title) and phone (a row of ⋯,
+// where the bar keeps only the title and two buttons).
 // Real worker routes in process, real shell runtime, Chromium.
 // TDOC_UI_SHOTS=<dir> writes screenshots.
 
@@ -70,8 +71,9 @@ async function startServer(worker, env) {
 
   const { server, base } = await startServer(worker, env);
   const browser = await chromium.launch({ headless: true });
-  const open = async (who, slug, phone = false) => {
+  const open = async (who, slug, phone = false, flags = null) => {
     const context = await browser.newContext(phone ? { ...devices['iPhone 13'], defaultBrowserType: undefined } : { viewport: { width: 1512, height: 823 } });
+    if (flags) await context.addInitScript((f) => { window.__TDOC_FLAGS__ = f; }, flags);
     if (who) await context.addCookies([{ name: 'tdoc_sid', value: who.cookie.split('=')[1], domain: '127.0.0.1', path: '/' }]);
     const page = await context.newPage();
     page.on('pageerror', (e) => { throw e; });
@@ -188,29 +190,63 @@ async function startServer(worker, env) {
       }
     });
 
-    await t('phone: the star sits in the title row, right after the title, a 44px target; the actions still fit', async () => {
+    // A phone (Julie, 2026-12-14: "the top bar is all crammed together"):
+    // the bar keeps the logo, the title and two buttons (Share and ⋯, or
+    // Share and the avatar in layout B); the star is a row of ⋯ (of the
+    // title's menu in B). Nothing in the bar overlaps, at 390px (iPhone 13).
+    const barItems = (page) => page.evaluate(() => {
+      const shown = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+      const items = [...document.querySelectorAll('.tdoc-bar a, .tdoc-bar button')].filter(shown)
+        .filter((el) => !el.parentElement.closest('.tdoc-bar a, .tdoc-bar button'))
+        .map((el) => { const r = el.getBoundingClientRect(); return { id: el.id || el.className.toString().split(' ').filter((c) => c.startsWith('tdoc-') || c.startsWith('doc-')).join('.'), label: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24), l: r.left, r: r.right, t: r.top, b: r.bottom }; });
+      return { items, inner: window.innerWidth, scroll: document.documentElement.scrollWidth };
+    });
+    const checkPhoneBar = (slug, bar, layout) => {
+      const isTitle = (i) => /doc-title/.test(i.id);
+      const isMark = (i) => /tdoc-bar-mark/.test(i.id);
+      const buttons = bar.items.filter((i) => !isTitle(i) && !isMark(i));
+      if (buttons.length > 2) throw new Error(`${slug} (${layout}): more than two buttons beside the title: ${JSON.stringify(buttons)}`);
+      if (!bar.items.some(isTitle)) throw new Error(`${slug} (${layout}): no title in the bar: ${JSON.stringify(bar.items)}`);
+      for (let a = 0; a < bar.items.length; a++) for (let b = a + 1; b < bar.items.length; b++) {
+        const x = bar.items[a], y = bar.items[b];
+        if (x.l < y.r - 0.5 && y.l < x.r - 0.5 && x.t < y.b - 0.5 && y.t < x.b - 0.5) throw new Error(`${slug} (${layout}): ${x.label} overlaps ${y.label}: ${JSON.stringify([x, y])}`);
+      }
+      if (bar.items.some((i) => i.r > bar.inner + 0.5) || bar.scroll > bar.inner + 1) throw new Error(`${slug} (${layout}): the bar overflows: ${JSON.stringify(bar)}`);
+    };
+    await t('phone 390px: logo, title and two buttons, none overlapping; the star is a row of ⋯ that stars the doc', async () => {
       for (const slug of ['raftbench-task-list', 'raftbench-sheet', 'raftbench-deck']) {
         const { context, page } = await open(julie, slug, true);
-        const s = star(page);
-        await s.waitFor();
-        if (!(await s.isVisible())) throw new Error(`${slug}: star hidden on a phone`);
-        const geo = await page.evaluate(() => {
-          const title = document.querySelector('.tdoc-bar-left .doc-title').getBoundingClientRect();
-          const btn = document.getElementById('tdoc-star-btn').getBoundingClientRect();
-          const more = document.getElementById('tdoc-more-btn').getBoundingClientRect();
-          return { gap: btn.left - title.right, titleMid: title.top + title.height / 2, btnMid: btn.top + btn.height / 2, w: btn.width, h: btn.height, moreRight: more.right, inner: window.innerWidth, scroll: document.documentElement.scrollWidth };
-        });
-        if (geo.gap < -1 || geo.gap > 8) throw new Error(`${slug}: star is not right after the title on a phone: ${JSON.stringify(geo)}`);
-        if (Math.abs(geo.titleMid - geo.btnMid) > 2) throw new Error(`${slug}: star is off the title row: ${JSON.stringify(geo)}`);
-        if (geo.w !== 44 || geo.h !== 44) throw new Error(`${slug}: phone star is not 44px: ${JSON.stringify(geo)}`);
-        if (geo.moreRight > geo.inner || geo.scroll > geo.inner + 1) throw new Error(`${slug}: phone bar overflows: ${JSON.stringify(geo)}`);
+        await page.locator('#tdoc-more-btn').waitFor();
+        if (await star(page).isVisible()) throw new Error(`${slug}: the star is still in a phone's bar`);
+        checkPhoneBar(slug, await barItems(page), 'bar');
         if (slug === 'raftbench-task-list') {
           await shot(page, 'phone-unstarred.png');
-          await clickAndSave(page, s);
-          if (await s.getAttribute('aria-pressed') !== 'true') throw new Error('phone star did not fill');
-          await shot(page, 'phone-starred.png');
-          await clickAndSave(page, s);
+          await page.locator('#tdoc-more-btn').click();
+          const row = page.locator('[data-action="star"]');
+          await row.waitFor();
+          if ((await row.textContent()).trim() !== 'Star') throw new Error(`star row reads ${await row.textContent()}`);
+          const saved = page.waitForResponse((r) => r.url().endsWith('/api/star') && r.request().method() === 'POST');
+          await row.click();
+          await saved;
+          if (!(await starredSlugs()).includes(slug)) throw new Error('the phone star row did not star the doc');
+          await page.locator('#tdoc-more-btn').click();
+          await row.waitFor();
+          if ((await row.textContent()).trim() !== 'Starred' || await row.getAttribute('aria-checked') !== 'true') throw new Error('the star row does not show it starred');
+          await shot(page, 'phone-starred-menu.png');
+          const unsaved = page.waitForResponse((r) => r.url().endsWith('/api/star') && r.request().method() === 'POST');
+          await row.click();
+          await unsaved;
         }
+        await context.close();
+      }
+    });
+    await t('phone 390px, layout B: title and two buttons (Share, avatar), none overlapping; the title menu has the star', async () => {
+      for (const slug of ['raftbench-task-list', 'raftbench-sheet']) {
+        const { context, page } = await open(julie, slug, true, { docTopbarB: true });
+        await page.locator('.tdoc-bar .doc-title-menu').waitFor();
+        checkPhoneBar(slug, await barItems(page), 'B');
+        await page.locator('.tdoc-bar .doc-title-menu').click();
+        await page.locator('[data-action="star"]').waitFor();
         await context.close();
       }
     });

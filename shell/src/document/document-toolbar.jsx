@@ -397,6 +397,9 @@ export function DocumentOverflowActions({
   //   theme      { dark, onToggle }: light / dark for a signed-out reader,
   //              who has no account menu to hold it
   //   shareRow   false: Share / Publish stay in the bar at every width
+  // The star, as a row on a phone (≤480px), where the bar keeps only the
+  // title and two buttons: { starred, onToggle }; null without a star.
+  star = null,
   onRename = null,
   edited = '',
   readOnly = false,
@@ -481,6 +484,11 @@ export function DocumentOverflowActions({
       {onConvertToSheet ? (
         <AppMenuItem className="tdoc-action-menu-item" data-action="convert-to-sheet" onClick={onConvertToSheet}>
           <Sheet size={15} /> Convert to Sheet
+        </AppMenuItem>
+      ) : null}
+      {star ? (
+        <AppMenuItem className="tdoc-action-menu-item tdoc-phone-overflow-only" data-action="star" aria-checked={star.starred} role="menuitemcheckbox" onClick={star.onToggle}>
+          <Star size={15} fill={star.starred ? 'currentColor' : 'none'} /> {star.starred ? 'Starred' : 'Star'}
         </AppMenuItem>
       ) : null}
       {!shareRow ? null : config.mode === 'local' ? (

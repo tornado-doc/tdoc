@@ -96,6 +96,7 @@
     // tabs
     '.ts-tabs{display:flex;align-items:flex-end;gap:2px;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--ts-line);margin:0 0 8px}',
     '.ts-tabs::-webkit-scrollbar{display:none}',
+    '.ts-tabs[hidden]{display:none!important}',
     '.ts-tab{flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:34px;padding:0 14px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:var(--ts-muted);font-weight:500}',
     '.ts-tab:hover{background:var(--ts-head);color:var(--ts-ink)}',
     '.ts-tab[aria-selected="true"]{background:#fff;border-color:var(--ts-line);color:var(--ts-ink);margin-bottom:-1px;height:35px}',
@@ -318,19 +319,40 @@
     // A small sheet in a prose doc is one block among paragraphs: one short row
     // of controls. Search is its icon until clicked (or holding a query), the
     // count and buttons are small, and the grid is as tall as its rows.
-    '.tdoc-sheet.is-compact:not(.is-expanded) .ts-bar{gap:4px;min-height:28px;margin:0 0 6px}',
-    '.tdoc-sheet.is-compact:not(.is-expanded) .ts-search{order:0;height:28px;flex:1 1 180px;max-width:300px}',
-    '.tdoc-sheet.is-compact:not(.is-expanded) .ts-search:not(:focus-within):not(.has-q){flex:0 0 28px;padding:0 5px;border-color:transparent;cursor:pointer}',
-    '.tdoc-sheet.is-compact:not(.is-expanded) .ts-search:not(:focus-within):not(.has-q):hover{background:var(--ts-head)}',
+    ':is(.tdoc-sheet.is-compact:not(.is-expanded),.tdoc-sheet.is-reading) .ts-bar{gap:4px;min-height:28px;margin:0 0 6px}',
+    ':is(.tdoc-sheet.is-compact:not(.is-expanded),.tdoc-sheet.is-reading) .ts-search{order:0;height:28px;flex:1 1 180px;max-width:300px}',
+    ':is(.tdoc-sheet.is-compact:not(.is-expanded),.tdoc-sheet.is-reading) .ts-search:not(:focus-within):not(.has-q){flex:0 0 28px;padding:0 5px;border-color:transparent;cursor:pointer}',
+    ':is(.tdoc-sheet.is-compact:not(.is-expanded),.tdoc-sheet.is-reading) .ts-search:not(:focus-within):not(.has-q):hover{background:var(--ts-head)}',
     '.tdoc-sheet.is-compact:not(.is-expanded) .ts-search:not(:focus-within):not(.has-q) input{flex:0 0 0;min-width:0;width:0;padding:0}',
+    // Reading, the box is the input, unseen over the icon: a tap on the
+    // icon is in it. Open on a phone, it takes the row beside the count.
+    '.tdoc-sheet.is-reading .ts-search:not(:focus-within):not(.has-q){position:relative}',
+    '.tdoc-sheet.is-reading .ts-search:not(:focus-within):not(.has-q) input{position:absolute;inset:0;width:100%;min-width:0;padding:0;opacity:0;cursor:pointer}',
+    '@media (max-width:640px){.tdoc-sheet.is-reading .ts-search{max-width:none}}',
     // ...and only the icon: Find and replace and the match arrows wait for the
     // box to open (they spilled over the Edit-mode hint beside it).
-    '.tdoc-sheet.is-compact:not(.is-expanded) .ts-search:not(:focus-within):not(.has-q)>:not(svg):not(input){display:none}',
-    '.tdoc-sheet.is-compact:not(.is-expanded) .ts-count{order:1;margin-left:auto;font-size:12px}',
+    ':is(.tdoc-sheet.is-compact:not(.is-expanded),.tdoc-sheet.is-reading) .ts-search:not(:focus-within):not(.has-q)>:not(svg):not(input){display:none}',
+    ':is(.tdoc-sheet.is-compact:not(.is-expanded),.tdoc-sheet.is-reading) .ts-count{order:1;margin-left:auto;font-size:12px}',
     '.tdoc-sheet.is-compact:not(.is-expanded) .ts-bar>.ts-btn,.tdoc-sheet.is-compact:not(.is-expanded) .ts-bar>.ts-expand{order:2}',
     '.tdoc-sheet.is-compact:not(.is-expanded) .ts-bar>.ts-btn{height:28px;padding:0 6px;border-color:transparent;background:transparent;color:var(--ts-muted)}',
     '.tdoc-sheet.is-compact:not(.is-expanded) .ts-bar>.ts-btn:hover{background:var(--ts-head);color:var(--ts-ink)}',
     '.tdoc-sheet.is-compact:not(.is-expanded) .ts-bar>.ts-btn span{display:none}',
+    // Reading (Julie, 2026-12-14: "a sheet is just a sheet -- do you need this
+    // many features when reading?"): a sheet doc's page, or a sheet in full
+    // screen, opens as a plain table until the person starts working in it
+    // (picks a cell, opens the editor, or is in Edit mode). No type marks, no
+    // column or view menus (they show on a header's hover where there is
+    // hover), no format toolbar, no add-tab or Add row, no editing hint; the
+    // search is its icon (the rules above) and the count is small. Nothing is
+    // taken away: the first cell picked brings every tool back.
+    '.tdoc-sheet.is-reading .ts-glyph,.tdoc-sheet.is-reading .ts-fbar,.tdoc-sheet.is-reading .ts-tab-add,.tdoc-sheet.is-reading .ts-bar>.ts-note,.tdoc-sheet.is-reading .ts-add-row{display:none!important}',
+    // Unseen, not gone: where the chevron was, a press still opens the menu.
+    '.tdoc-sheet.is-reading .ts-h [data-act="menu"],.tdoc-sheet.is-reading .ts-cmenu{opacity:0}',
+    '.tdoc-sheet.is-reading .ts-h:hover [data-act="menu"],.tdoc-sheet.is-reading .ts-h:focus-within [data-act="menu"],.tdoc-sheet.is-reading .ts-corner:hover .ts-cmenu,.tdoc-sheet.is-reading .ts-cmenu:focus-visible,.tdoc-sheet.is-reading .ts-h [data-act="menu"][aria-expanded="true"]{opacity:1}',
+    // Nothing picked yet (sel.touched): no cell is drawn as the selected one
+    // (it was A1's blue ring on load), nor its fill handle. The keyboard's
+    // way in (Tab to the grid) picks the first cell.
+    '.tdoc-sheet.no-sel .ts-fill{display:none!important}',
     // ...and its rows read as a table that fits the column: text wraps and
     // rows grow, columns share the width, at most about 15 rows tall. On a
     // phone, more than three columns read as one card per row. Full screen
@@ -493,6 +515,17 @@
       return tab.defW[k] || (tab.defW[k] = defaultWidth(tab, c));
     });
     tab.wrap = tab.data.columns.map(function (col, c) { var k = colKey(tab, c); return k in loc.wrap ? !!loc.wrap[k] : col.wrap; });
+    // A phone reading a sheet doc's page: the first column (a title, as a
+    // rule) is the one read across, so it wraps to a second line instead of
+    // being cut, within about half the screen, so the next column still
+    // shows. Only while nobody set its width or wrap; never saved.
+    if (expand.page && NARROW && NARROW.matches && tab.data.columns.length) {
+      var k0 = colKey(tab, 0), c0 = tab.data.columns[0];
+      if (!(k0 in loc.wrap) && !(k0 in loc.w) && !c0.wrap && !c0.width && tab.index.cols[0].type === 'text') {
+        tab.wrap[0] = true;
+        tab.widths[0] = Math.max(120, Math.min(tab.widths[0], Math.round(innerWidth * 0.55)));
+      }
+    }
     tab.align = tab.data.columns.map(function (col, c) { var k = colKey(tab, c); return loc.align[k] || col.align || ''; });
     // A width somebody set (the document's or this reader's own): the flat
     // view keeps it; every other column there sizes to its content.
@@ -556,13 +589,19 @@
   }
   // A tab name is one line: line breaks and tabs read as a space.
   function cleanName(name) { return String(name || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 100); }
+  // A string's width in Latin characters: a CJK or other full-width
+  // character takes about two (a Chinese title was cut at half its length).
+  function chars(text) {
+    var n = text.length, wide = text.match(/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/g);
+    return wide ? n + wide.length * 0.8 : n;
+  }
   function defaultWidth(tab, c) {
     var col = tab.index.cols[c], type = col.type;
     // Room for the header (type glyph, name, sort mark, menu) and for the
     // longest of the first few hundred values, within a sane band.
-    var head = (tab.data.columns[c].name || '').length * 7.6 + 104;
+    var head = chars(tab.data.columns[c].name || '') * 7.6 + 104;
     var longest = 0, n = Math.min(tab.index.size, 300);
-    for (var r = 0; r < n; r++) longest = Math.max(longest, type === 'tags' ? col.text[r].length + col.tags[r].length * 3 : col.text[r].length);
+    for (var r = 0; r < n; r++) longest = Math.max(longest, type === 'tags' ? chars(col.text[r]) + col.tags[r].length * 3 : chars(col.text[r]));
     var w = Math.max(head, longest * 7.4 + 28);
     return Math.round(Math.max(type === 'checkbox' ? 72 : 96, Math.min(type === 'text' ? 340 : 280, w)));
   }
@@ -602,6 +641,9 @@
   // page: a sheet doc's page, the grid filling the frame (setPage).
   var expand = { on: false, alone: 0, sheetOnly: false, page: false, pageStyle: null, pageWatch: null, embed: false, fit: false, path: '', scroll: null, style: null };
   var sel = { r: 0, c: 0, r2: 0, c2: 0 };
+  // Reading: a sheet doc's page (or full screen) is a plain table until the
+  // person starts working in it; engaged once they do, for the visit.
+  var engaged = false;
   var config = { editing: false, canEditDoc: false, received: false };
   var undoStack = [], redoStack = [];
   // [format] Cell formatting and merged cells: server/sheets-format-ui.js,
@@ -642,6 +684,11 @@
     root.setAttribute('role', 'region');
     root.setAttribute('aria-label', 'Sheet');
     ui.root = root;
+    root.addEventListener('pointerdown', pressStart, true);
+    window.addEventListener('pointerup', pressEnd, true);
+    window.addEventListener('pointercancel', pressEnd, true);
+    // Released outside the frame: the next move without a button ends it.
+    window.addEventListener('pointermove', function (e) { if (pressing && !e.buttons) pressEnd(); }, true);
     ui.tabs = h('div', 'ts-tabs'); ui.tabs.setAttribute('role', 'tablist');
     ui.bar = h('div', 'ts-bar');
     // search
@@ -751,6 +798,44 @@
   function commenting() { return mode() === 'comment' || (modeless && mode() === 'edit'); }
   // The column grip: for whoever may edit the doc, in every mode.
   function canResize() { return config.canEditDoc; }
+  // Reading (CSS .is-reading): a sheet doc's page or full screen, before
+  // the person picks a cell or opens the editor, and not in Edit mode chosen
+  // from the menu (modeless editing is always "edit": it waits for a cell).
+  function reading() {
+    if (sel.touched || editor || (canEdit() && !modeless)) engaged = true;
+    return (expand.page || expand.on) && !engaged;
+  }
+  // The tools come back once the press that picked a cell is over, and a
+  // double-click's second press too (its click, a commented cell opening
+  // its thread, the editor opening, lands where it was pressed), and the
+  // grid scrolls by what they take above it, so the rows under the finger
+  // stay put.
+  var pressing = false, pendingSync = false, syncTimer = null;
+  function syncReading(afterPress) {
+    if (!ui.root) return;
+    ui.root.classList.toggle('no-sel', !sel.touched);
+    var on = reading();
+    if (on === ui.root.classList.contains('is-reading')) return;
+    // Edit mode chosen from the menu shows its tools at once.
+    if (!on && !(canEdit() && !modeless) && (pressing || syncTimer)) { pendingSync = true; return; }
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+    pendingSync = false;
+    var top = afterPress === true ? ui.grid.getBoundingClientRect().top : 0;
+    ui.root.classList.toggle('is-reading', on);
+    if (book) renderTabs(); // a single tab's strip (and its +) comes and goes with it
+    if (afterPress !== true) return;
+    var shift = ui.grid.getBoundingClientRect().top - top;
+    if (shift) ui.grid.scrollTop += shift;
+  }
+  function pressEnd() {
+    if (!pressing) return;
+    pressing = false;
+    if (pendingSync) syncTimer = setTimeout(function () { syncTimer = null; pendingSync = false; syncReading(true); }, 400);
+  }
+  function pressStart() {
+    pressing = true;
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+  }
 
   // ---- rendering -----------------------------------------------------------------
   function renderAll() {
@@ -762,7 +847,7 @@
     ui.tabs.textContent = '';
     var editing = canEdit();
     // On its own page the sheet is one tab: no strip.
-    ui.tabs.hidden = (book.tabs.length < 2 && !editing) || !!expand.alone;
+    ui.tabs.hidden = (book.tabs.length < 2 && (!editing || reading())) || !!expand.alone;
     book.tabs.forEach(function (tab, i) {
       var b = h('button', 'ts-tab', tab.name);
       b.type = 'button'; b.setAttribute('role', 'tab');
@@ -870,6 +955,7 @@
     ui.grid.style.height = expand.on ? '' : hgt + 'px';
   }
   function renderHead() {
+    syncReading();
     var tab = cur(), W = numW();
     var html = '<div class="ts-corner" style="width:' + W + 'px">' + S.cornerHtml(tab) + '</div>'; // [structure]
     var a = Math.min(sel.c, sel.c2), b = Math.max(sel.c, sel.c2);
@@ -878,7 +964,7 @@
       var s = -1, dir = null;
       tab.query.sort.forEach(function (k, i) { if (k.col === c) { s = i; dir = k.dir; } });
       var filtered = tab.query.filters[c] != null;
-      html += '<div class="ts-h' + S.frozenCls(tab, c) + (c >= a && c <= b ? ' is-sel' : '') + '" role="columnheader" data-c="' + c + '" style="width:' + tab.widths[c] + 'px' + S.frozenLeft(tab, c) + '"' +
+      html += '<div class="ts-h' + S.frozenCls(tab, c) + (sel.touched && c >= a && c <= b ? ' is-sel' : '') + '" role="columnheader" data-c="' + c + '" style="width:' + tab.widths[c] + 'px' + S.frozenLeft(tab, c) + '"' +
         (dir ? ' aria-sort="' + (dir === 'asc' ? 'ascending' : 'descending') + '"' : '') + '>' +
         '<button type="button" class="ts-hname" data-act="sort" title="Sort by ' + esc(col.name) + ' (shift-click to add)"><span class="ts-glyph" aria-label="' + TYPE_LABEL[tab.index.cols[c].type] + '">' + TYPE_GLYPH[tab.index.cols[c].type] + '</span><b>' + esc(col.name) + '</b>' +
         (dir ? '<span class="ts-sorted">' + (dir === 'asc' ? ICON.up : ICON.down) + (tab.query.sort.length > 1 ? (s + 1) : '') + '</span>' : '') + '</button>' +
@@ -979,12 +1065,12 @@
     for (var c = from; c <= cols[1]; c++) if (S.colShown(tab, c)) list.push(c);
     for (var i = first; i <= last; i++) {
       var r = tab.order[i];
-      var rowSel = i >= ra && i <= rb;
+      var rowSel = !!sel.touched && i >= ra && i <= rb;
       html += '<div class="ts-row" role="row" data-i="' + i + '" style="width:' + tab.totalW + 'px' + (tab.tops ? ';height:' + rowH(tab, i) + 'px' : '') + '"><div class="ts-n' + (rowSel ? ' is-sel' : '') + '" role="rowheader" style="width:' + W + 'px">' + (r + 1) + '<span class="ts-rresize" data-act="rresize" aria-hidden="true"></span></div>';
       for (var k = 0; k < list.length; k++) {
         var cc = list[k];
         if (k === gapAt && gap > 0) html += '<div style="flex:none;width:' + gap + 'px"></div>';
-        html += cellHtml(tab, r, cc, i, rowSel && cc >= ca && cc <= cb, i === sel.r && cc === sel.c, needle, hit && hit.row === r && hit.col === cc);
+        html += cellHtml(tab, r, cc, i, rowSel && cc >= ca && cc <= cb, !!sel.touched && i === sel.r && cc === sel.c, needle, hit && hit.row === r && hit.col === cc);
       }
       html += '</div>';
     }
@@ -1299,6 +1385,7 @@
   // a press would take the pressed cell out of the page, and the browser
   // then sends no click and no double-click.
   function paintSelection() {
+    syncReading();
     var tab = cur();
     if (!tab.order.length) return;
     var ra = Math.min(sel.r, sel.r2), rb = Math.max(sel.r, sel.r2), ca = Math.min(sel.c, sel.c2), cb = Math.max(sel.c, sel.c2);
@@ -1306,11 +1393,11 @@
     for (var k = 0; k < rows.length; k++) {
       var row = rows[k], i = Number(row.getAttribute('data-i'));
       if (!row.classList.contains('ts-row')) continue;
-      var rowSel = i >= ra && i <= rb;
+      var rowSel = !!sel.touched && i >= ra && i <= rb;
       for (var el = row.firstElementChild; el; el = el.nextElementSibling) {
         if (el.classList.contains('ts-n')) { el.classList.toggle('is-sel', rowSel); continue; }
         if (!el.classList.contains('ts-c')) continue;
-        var c = Number(el.getAttribute('data-c')), active = i === sel.r && c === sel.c;
+        var c = Number(el.getAttribute('data-c')), active = !!sel.touched && i === sel.r && c === sel.c;
         el.classList.toggle('is-sel', rowSel && c >= ca && c <= cb);
         el.classList.toggle('is-active', active);
         if (active) el.setAttribute('aria-selected', 'true'); else el.removeAttribute('aria-selected');
@@ -2883,6 +2970,12 @@
       else if (e.key === 'Escape') { e.preventDefault(); if (ui.search.value) { ui.search.value = ''; setQuery(Object.assign(Q.cloneQuery(cur().query), { search: '' })); } else ui.grid.focus(); }
       else if (e.key === 'ArrowDown') { e.preventDefault(); ui.grid.focus(); }
     });
+    // Tabbed into (not clicked): the keyboard's place shows, the first cell.
+    ui.grid.addEventListener('focus', function () {
+      var keyboard = false;
+      try { keyboard = ui.grid.matches(':focus-visible'); } catch (e) { /* no :focus-visible */ }
+      if (keyboard && !sel.touched && book) { sel.touched = true; renderHead(); renderBody(true); }
+    });
     var ticking = false;
     ui.grid.addEventListener('scroll', function () {
       if (editor) commitEdit();
@@ -3248,6 +3341,7 @@
     if (on === expand.page) return;
     expand.page = on;
     ui.root.classList.toggle('is-page', on);
+    if (book) book.tabs.forEach(readLayout); // a phone's wrapped first column (readLayout)
     if (expand.pageWatch) { expand.pageWatch.disconnect(); expand.pageWatch = null; }
     if (on) {
       // The title only: an <h1> inside the note is the note's (pageOk lets
@@ -3348,6 +3442,9 @@
     if (d.type === 'tdoc:mode') modeless = d.mode === 'edit' && d.modeless === true;
     if (!book) return;
     if (d.type === 'tdoc:mode') {
+      // Edit mode chosen from the menu: its tools show now (the editor marks
+      // <html> with the mode after this listener).
+      if (d.mode === 'edit' && !modeless && config.editing) engaged = true;
       if (editor) commitEdit();
       closePop(true);
       // A layout change that asked for Edit mode lands now (the editor took

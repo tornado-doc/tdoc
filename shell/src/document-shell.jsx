@@ -2629,6 +2629,7 @@ export function DocumentShell({ boot: servedBoot, config: servedConfig }) {
       mode={editor.modeless ? null : { modes: modeOptions, value: editor.mode, onChange: (value) => editor.changeMode(value) }}
       onAllowEmbeds={embedsHeld ? () => setDialog({ type: 'allow-embeds' }) : null}
       onConvertToSheet={canConvertToSheet ? () => setDialog({ type: 'convert-sheet' }) : null}
+      star={config.viewerStar ? { starred, onToggle: toggleStar } : null}
       {...extra}
     />
   );

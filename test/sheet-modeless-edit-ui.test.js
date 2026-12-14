@@ -365,6 +365,8 @@ async function shot(page, name) {
       const context = await newContext({ idleMs: 2500 });
       const { page, frame } = await openSheet(context);
       await page.locator(modeSelector('edit')).waitFor();
+      // A sheet doc's page opens reading: the search is its icon until pressed.
+      await frame.locator('.ts-search').click();
       await frame.locator('.ts-search input').fill('Bea');
       await page.waitForFunction(() => /sheet=/.test(location.hash), null, { timeout: 5000 });
       await frame.waitForFunction(() => window.__tdocSheets.tabs()[0].query.search === 'Bea');

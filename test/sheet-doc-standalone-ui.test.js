@@ -307,6 +307,65 @@ function waitForServer(port, timeout = 8000) {
         assert(after.shown && !/is-page/.test(after.cls), `the restored prose is a doc's again: ${JSON.stringify(after)}`);
       });
 
+      // Reading (Julie, 2026-12-14: "a sheet is just a sheet -- do you need
+      // this many features when reading?"): the page opens as a plain table.
+      // No cell picked on load, no strip for a single tab, no type marks or
+      // column menus, the search an icon; the first cell picked brings the
+      // tools back (and the picked cell's ring).
+      await test(`${label}: a sheet doc's page reads as a plain table until a cell is picked`, async () => {
+        await page.goto('about:blank');
+        const { frame, doc } = await open(page, '/d/videos');
+        const look = () => doc.evaluate(() => {
+          const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none' && getComputedStyle(el).opacity !== '0';
+          const ringed = Array.from(document.querySelectorAll('.tdoc-sheet .ts-c')).filter((c) => getComputedStyle(c).boxShadow !== 'none');
+          const search = document.querySelector('.tdoc-sheet .ts-search').getBoundingClientRect();
+          return {
+            reading: document.querySelector('.tdoc-sheet').classList.contains('is-reading'),
+            ringed: ringed.map((c) => c.textContent),
+            tabs: shown(document.querySelector('.tdoc-sheet .ts-tabs')),
+            glyphs: Array.from(document.querySelectorAll('.tdoc-sheet .ts-glyph')).filter(shown).length,
+            menus: Array.from(document.querySelectorAll('.tdoc-sheet .ts-h [data-act="menu"], .tdoc-sheet .ts-cmenu')).filter(shown).length,
+            search: Math.round(search.width),
+            active: document.activeElement && document.activeElement.className,
+          };
+        });
+        const before = await look();
+        assert(before.reading, `reading on load: ${JSON.stringify(before)}`);
+        assert(!before.ringed.length, `no cell selected on load: ${JSON.stringify(before.ringed)}`);
+        assert(!before.tabs, 'one tab: no tab strip');
+        assert(!before.glyphs && !before.menus, `no type marks or column menus: ${JSON.stringify(before)}`);
+        assert(before.search <= 40, `the search is its icon: ${before.search}px`);
+        await shot(page, `sheet-doc-reading-${label}`);
+        if (!mobile) {
+          // A header's menu shows on its hover.
+          await frame.locator('.ts-h[data-c="1"]').hover();
+          assert(await doc.evaluate(() => getComputedStyle(document.querySelector('.ts-h[data-c="1"] [data-act="menu"]')).opacity === '1'), 'the column menu on hover');
+        }
+        // The search opens on a tap.
+        await frame.locator('.ts-search').click();
+        assert(await doc.evaluate(() => document.querySelector('.ts-search').getBoundingClientRect().width > 120), 'the search opens');
+        await doc.evaluate(() => document.activeElement.blur());
+        await frame.locator('.ts-row[data-i="1"] .ts-c[data-c="1"]').click();
+        // After the press (and a double-click's window): the tools are back.
+        await doc.waitForFunction(() => !document.querySelector('.tdoc-sheet').classList.contains('is-reading'), null, { timeout: 3000 });
+        const after = await look();
+        assert(!after.reading && after.ringed.length === 1 && after.glyphs > 0 && after.menus > 0, `a picked cell brings the tools back: ${JSON.stringify(after)}`);
+        // Two tabs keep their strip.
+        await page.goto('about:blank');
+        const { doc: two } = await open(page, '/d/budget');
+        assert(await two.evaluate(() => document.querySelector('.tdoc-sheet .ts-tabs').getClientRects().length > 0), 'two tabs: the strip');
+      });
+
+      if (mobile) await test(`${label}: the first column wraps rather than cut its text, leaving room for the next`, async () => {
+        await page.goto('about:blank');
+        const { doc } = await open(page, '/d/videos');
+        const col = await doc.evaluate(() => {
+          const c = document.querySelector('.ts-row[data-i="0"] .ts-c[data-c="0"]'), next = document.querySelector('.ts-row[data-i="0"] .ts-c[data-c="1"]');
+          return { wrap: c.classList.contains('is-wrap'), w: c.getBoundingClientRect().width, nextLeft: next.getBoundingClientRect().left, inner: innerWidth };
+        });
+        assert(col.wrap && col.w >= 120 && col.nextLeft < col.inner - 60, `wrapped, the next column in view: ${JSON.stringify(col)}`);
+      });
+
       await test(`${label}: no page errors`, async () => {
         assert(!errors.length, errors.join('; '));
       });
