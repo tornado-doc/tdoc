@@ -273,7 +273,7 @@
     // row and frozen columns stay). The page itself does not scroll
     // (setPage's style). Screen only: printed, the doc reads as before.
     '@media screen{',
-    '.tdoc-sheet.is-page{flex:1 1 auto;min-height:0;width:auto;max-width:none;margin:0;display:flex;flex-direction:column;background:#fff;padding:10px max(16px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}',
+    '.tdoc-sheet.is-page{position:fixed;left:0;right:0;bottom:0;top:var(--ts-page-top,0px);margin:0;display:flex;flex-direction:column;background:#fff;padding:10px max(16px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}',
     '.tdoc-sheet.is-page .ts-grid{flex:1 1 auto;min-height:0;width:100%;max-width:none}',
     '.tdoc-sheet.is-page .ts-tabs,.tdoc-sheet.is-page .ts-bar,.tdoc-sheet.is-page .ts-add-row{flex:none}',
     '}',
@@ -600,7 +600,7 @@
   // Full screen: on, opened as the sheet's own page (alone: its tab, 1-based),
   // whether the doc is nothing but the sheet, and the doc path from the shell.
   // page: a sheet doc's page, the grid filling the frame (setPage).
-  var expand = { on: false, alone: 0, sheetOnly: false, page: false, pageStyle: null, embed: false, fit: false, path: '', scroll: null, style: null };
+  var expand = { on: false, alone: 0, sheetOnly: false, page: false, pageStyle: null, pageWatch: null, embed: false, fit: false, path: '', scroll: null, style: null };
   var sel = { r: 0, c: 0, r2: 0, c2: 0 };
   var config = { editing: false, canEditDoc: false, received: false };
   var undoStack = [], redoStack = [];
@@ -3205,35 +3205,44 @@
     ui.back.setAttribute('href', expand.path + hash);
   }
   // A sheet doc's page: the grid fills the frame and nothing else scrolls.
-  // The page is one column the frame's height: the sheet's note (Convert
-  // to Sheet's prose, an import's line) on top as the author wrote it, then
-  // the grid taking the rest. The title is not drawn (the shell's bar names
-  // the doc), and the reading column around the sheet (its width, padding,
-  // a card's border) gives way: everything between <body> and the sheet is
-  // a plain flex column. A long note opened is capped and scrolls on its
-  // own rather than pushing the grid off the page. All by a provider style,
-  // never by an attribute on the author's content, which a Save or an
-  // export would keep.
+  // Like full screen, the sheet is fixed over the page (no reading column,
+  // padding or card around it), under the sheet's note: Convert to Sheet's
+  // prose, an import's line, kept on top as the author wrote it, capped
+  // (a long note opened scrolls on its own rather than pushing the grid off
+  // the page); the sheet starts where the note ends. The title is not drawn:
+  // the shell's bar names the doc. Fixed rather than a flex column through
+  // the author's wrappers: a :has() chain made every scroll frame slower.
+  // All by a provider style and the viewer's own element, never by an
+  // attribute on the author's content, which a Save or an export would keep.
   function setPage(on) {
     on = !!on;
     if (on === expand.page) return;
     expand.page = on;
     ui.root.classList.toggle('is-page', on);
+    if (expand.pageWatch) { expand.pageWatch.disconnect(); expand.pageWatch = null; }
     if (on) {
-      var chain = 'html body:has(.tdoc-sheet.is-page),html body :has(.tdoc-sheet.is-page)';
       var notInViewer = ':not([data-tdoc-provider] *)';
       expand.pageStyle = provider(document.createElement('style'));
       expand.pageStyle.textContent = '@media screen{'
-        + 'html,body{height:100%!important;overflow:hidden!important;overscroll-behavior:none}'
-        + chain + '{display:flex!important;flex-direction:column!important;flex:1 1 auto!important;min-height:0!important;'
-        + 'width:auto!important;max-width:none!important;margin:0!important;padding:0!important;border:0!important;border-radius:0!important;box-shadow:none!important}'
+        + 'html,body{overflow:hidden!important;overscroll-behavior:none}'
         + 'h1' + notInViewer + '{display:none!important}'
-        + '.sheet-note' + notInViewer + '{flex:none!important;max-height:40vh;overflow:auto;box-sizing:border-box;'
-        + 'margin:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))!important}'
+        + '.sheet-note' + notInViewer + '{position:fixed!important;top:0!important;left:0!important;right:0!important;max-height:40vh;overflow:auto;box-sizing:border-box;'
+        + 'margin:0!important;padding:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))!important;background:#fff}'
         + '}';
       document.head.appendChild(expand.pageStyle);
-    } else if (expand.pageStyle) {
-      expand.pageStyle.remove();
+      var note = Array.prototype.find.call(document.querySelectorAll('.sheet-note'), function (n) { return !n.closest('[data-tdoc-provider]'); });
+      // Set now (the first render fits it); again whenever the note's height changes.
+      var place = function (redraw) {
+        var top = note ? Math.ceil(note.getBoundingClientRect().height) : 0;
+        if (ui.root.style.getPropertyValue('--ts-page-top') === top + 'px') return;
+        ui.root.style.setProperty('--ts-page-top', top + 'px');
+        if (redraw && book) { layout(); renderBody(true); }
+      };
+      place(false);
+      if (note && window.ResizeObserver) { expand.pageWatch = new ResizeObserver(function () { place(true); }); expand.pageWatch.observe(note); }
+    } else {
+      ui.root.style.removeProperty('--ts-page-top');
+      if (expand.pageStyle) expand.pageStyle.remove();
       expand.pageStyle = null;
     }
   }
