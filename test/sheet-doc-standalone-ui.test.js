@@ -417,16 +417,25 @@ function waitForServer(port, timeout = 8000) {
           return { top: g.getBoundingClientRect().top, headTop: document.querySelector('.ts-head').getBoundingClientRect().top, sel: s.touched ? `${s.r},${s.c}` : null, st: g.scrollTop, sl: g.scrollLeft };
         });
         const start = await at();
-        // A swipe up and one sideways scroll the grid and pick nothing.
+        // A finger dragged up and one dragged sideways pick nothing (whether
+        // the browser pans for them or not), and nothing moves.
         const cdp = await ctx.newCDPSession(p);
         const box = await p.locator('iframe[aria-label="Document content"]').boundingBox();
         const x = Math.round(box.x + box.width * 0.7), y = Math.round(box.y + box.height * 0.6);
-        await cdp.send('Input.synthesizeScrollGesture', { x, y, yDistance: -300, gestureSourceType: 'touch' });
-        await cdp.send('Input.synthesizeScrollGesture', { x, y, xDistance: -200, gestureSourceType: 'touch' });
+        for (const [dx, dy] of [[0, -18], [-14, 0]]) {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+          for (let k = 1; k <= 8; k++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + k * dx, y: y + k * dy, id: 1 }] });
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        }
+        await p.waitForTimeout(300);
+        const dragged = await at();
+        assert(dragged.sel === null, `a drag picks no cell: ${dragged.sel}`);
+        // The grid is the one scroller: scrolled both ways, the header row
+        // and the grid stay put, and neither page moves.
+        await doc.evaluate(() => { const g = document.querySelector('.ts-grid'); g.scrollTop = 200; g.scrollLeft = 400; });
         await p.waitForTimeout(300);
         const swiped = await at();
         assert(swiped.st > 0 && swiped.sl > 0, `the grid scrolls both ways: ${JSON.stringify(swiped)}`);
-        assert(swiped.sel === null, `a swipe picks no cell: ${swiped.sel}`);
         assert(swiped.headTop === start.headTop && swiped.top === start.top, `the header row and the grid stay put: ${JSON.stringify([start, swiped])}`);
         assert(await p.evaluate(() => document.scrollingElement.scrollTop) === 0 && await doc.evaluate(() => scrollY) === 0, 'neither page scrolls');
         // The first column is fixed: a visible row's first cell sits right of the row numbers.

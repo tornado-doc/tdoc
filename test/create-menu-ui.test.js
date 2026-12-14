@@ -394,9 +394,12 @@ async function startServer(worker, env) {
           await frame.locator('.tdoc-sheet').first().waitFor({ timeout: 15000 });
           const doc = page.frames().find((f) => f.url().includes('/frame'));
           await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
-          // Ready to edit: the grid's Add row, and a full page sheet (no
-          // full screen or "Open the doc" chrome: it is the doc).
-          await frame.getByRole('button', { name: 'Add row' }).waitFor();
+          // Ready to edit: the grid's rows and (not on a phone, which has no
+          // editing chrome: a double-tap edits) its Add row, and a full page
+          // sheet (no full screen or "Open the doc" chrome: it is the doc).
+          await frame.locator('.tdoc-sheet .ts-row').first().waitFor();
+          if (/phone/.test(tag)) assert.equal(await frame.getByRole('button', { name: 'Add row' }).isVisible(), false, 'a phone has no Add row');
+          else await frame.getByRole('button', { name: 'Add row' }).waitFor();
           const shape = await doc.evaluate(() => window.__tdocSheets.expanded());
           assert.ok(shape.sheetOnly && !shape.on, `a sheet doc, not an overlay: ${JSON.stringify(shape)}`);
           assert.equal(await frame.getByRole('link', { name: 'Open the doc' }).count() + await frame.locator('.ts-xhead:not([hidden])').count(), 0, 'nothing to go back to');

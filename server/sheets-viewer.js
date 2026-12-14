@@ -360,8 +360,9 @@
     // chrome: no format toolbar, add-tab, editing hint, Add row or Add
     // column, and no row-height grips down the row numbers, which would take
     // the finger that meant to scroll. A double-tap still edits the cell; a
-    // header tap sorts; a header's edge still sizes its column.
-    '@media (max-width:640px){.tdoc-sheet .ts-fbar,.tdoc-sheet .ts-tab-add,.tdoc-sheet .ts-bar>.ts-note,.tdoc-sheet .ts-add-row,.tdoc-sheet [data-act="addcol"],.tdoc-sheet .ts-rresize{display:none!important}}',
+    // header tap sorts; a header's edge still sizes its column. An empty
+    // sheet keeps Add row: there is no cell to start from.
+    '@media (max-width:640px){.tdoc-sheet .ts-fbar,.tdoc-sheet .ts-tab-add,.tdoc-sheet .ts-bar>.ts-note,.tdoc-sheet:not(.is-empty) .ts-add-row,.tdoc-sheet [data-act="addcol"],.tdoc-sheet .ts-rresize{display:none!important}}',
     // ...and its rows read as a table that fits the column: text wraps and
     // rows grow, columns share the width, at most about 15 rows tall. On a
     // phone, more than three columns read as one card per row. Full screen
@@ -825,7 +826,7 @@
   // its thread, the editor opening, lands where it was pressed), and the
   // grid scrolls by what they take above it, so the rows under the finger
   // stay put.
-  var pressing = false, pendingSync = false, syncTimer = null, quietScrollUntil = 0, scrolledAt = 0;
+  var pressing = false, pendingSync = false, syncTimer = null, quietScrollUntil = 0, scrolledAt = 0, glidedAt = 0;
   function syncReading(afterPress) {
     if (!ui.root) return;
     ui.root.classList.toggle('no-sel', !sel.touched);
@@ -3004,7 +3005,11 @@
     });
     var ticking = false;
     ui.grid.addEventListener('scroll', function () {
-      scrolledAt = Date.now();
+      // A glide (or a drag): scroll events in quick succession. One jump
+      // (a cell brought into view) is not.
+      var now = Date.now();
+      if (now - scrolledAt < 60) glidedAt = now;
+      scrolledAt = now;
       if (editor && Date.now() > quietScrollUntil) commitEdit();
       if (ticking) return;
       ticking = true;
@@ -3122,22 +3127,29 @@
       var rows = {}; rows[r] = 0;
       setLayout(tab, { rows: rows });
     }, true);
-    // A finger picks a cell on its tap (the click), not where it lands: a
-    // landing is as often the start of a scroll, or the touch that stops
-    // one (which gets no click, or should not: a finger landing while the
-    // grid still glides is taken as stopping it), and neither picks anything.
-    var touchTap = false;
+    // A finger picks a cell on its tap (lifted where it landed, soon, with
+    // no scroll between), not where it lands: a landing is as often the
+    // start of a scroll, or the touch that stops a glide (taken as just
+    // that: a finger landing while the grid still moves picks nothing).
+    var touch = null;
     rowsOn('pointerdown', function (e) {
-      touchTap = false;
-      if (e.pointerType === 'touch') { touchTap = e.isPrimary && Date.now() - scrolledAt > 150; return; }
+      touch = null;
+      if (e.pointerType === 'touch') {
+        if (e.isPrimary && Date.now() - glidedAt > 150) touch = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now(), top: ui.grid.scrollTop, left: ui.grid.scrollLeft };
+        return;
+      }
       cellDown(e);
     });
-    rowsOn('click', function (e) {
-      if (!touchTap) return;
-      touchTap = false;
+    document.addEventListener('pointercancel', function () { touch = null; }, true);
+    document.addEventListener('pointerup', function (e) {
+      var t = touch;
+      if (!t || e.pointerId !== t.id) return;
+      touch = null;
+      if (Math.abs(e.clientX - t.x) > 10 || Math.abs(e.clientY - t.y) > 10 || Date.now() - t.t > 600) return;
+      if (ui.grid.scrollTop !== t.top || ui.grid.scrollLeft !== t.left) return;
       stayPut = true;
       try { cellDown(e); } finally { stayPut = false; }
-    });
+    }, true);
     function cellDown(e) {
       if (e.button !== 0) return;
       var at = cellFromEvent(e);
