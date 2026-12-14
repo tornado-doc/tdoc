@@ -372,9 +372,7 @@ export async function importSheetFile(file, { loadXlsx, title, kind: asKind } = 
   if (!sheets.length) throw new SheetImportError('The file has no rows to import.', 'empty');
   checkTotals(sheets);
   const docTitle = String(title || baseName(file.name)).slice(0, 120);
-  const rowCount = sheets.reduce((n, s) => n + s.rows.length, 0);
-  const note = `Imported from ${String(file.name).replace(/^.*[\\/]/, '')}: ${rowCount.toLocaleString('en-US')} row${rowCount === 1 ? '' : 's'}${sheets.length > 1 ? ` in ${sheets.length} tabs` : ''}.`;
-  const html = sheetDocumentHtml({ title: docTitle, sheets, note });
+  const html = sheetDocumentHtml({ title: docTitle, sheets });
   const bytes = new TextEncoder().encode(html).length;
   if (bytes > LIMITS.htmlBytes) {
     throw new SheetImportError(`As a doc this sheet would be ${(bytes / 1024 / 1024).toFixed(1)} MB, and a doc can be up to ${MB(LIMITS.htmlBytes)}. Remove rows or columns you do not need, or split it into several files.`, 'too_large');

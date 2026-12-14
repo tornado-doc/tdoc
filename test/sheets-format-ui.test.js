@@ -376,7 +376,9 @@ async function shot(page, name) {
     });
 
     // ---- phone ---------------------------------------------------------------------
-    await test('a phone: Read is data only; Edit\'s toolbar keeps one row, the rest under More', async () => {
+    // A phone has no format toolbar, in any mode (sheet-doc-standalone-ui
+    // has the rest of a phone's editing chrome): formats still render.
+    await test('a phone: no format toolbar in Read or in Edit, with a cell picked; formats still render', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -388,21 +390,12 @@ async function shot(page, name) {
       await shot(p, 'after-read-phone');
       await chooseMode(p, 'Edit');
       await frameMode(frame, 'edit');
-      await frameLoc(p).locator('.ts-fbar:not([hidden])').waitFor();
-      const bar = await frame.evaluate(() => { const b = document.querySelector('.ts-fbar'); return { h: b.getBoundingClientRect().height, sw: b.scrollWidth, cw: b.clientWidth, more: !b.querySelector('.fx-more').hidden }; });
-      assert(bar.h <= 40 && bar.sw <= bar.cw + 1 && bar.more, `one row with More: ${JSON.stringify(bar)}`);
-      await shot(p, 'after-edit-phone');
       await frameLoc(p).locator(cellSel(1, 0)).tap();
-      await frameLoc(p).locator('.ts-fbar .fx-more').tap();
-      await shot(p, 'after-edit-more-phone');
-      // Text style and colour keep their place; the least used go under More.
-      await frameLoc(p).getByRole('menuitem', { name: /Clear formatting/ }).waitFor();
-      assert(await frameLoc(p).locator('.ts-fbar button[aria-label="Bold"]').isVisible(), 'Bold stays on the row');
-      await frameLoc(p).getByRole('menuitem', { name: /Increase decimal places/ }).tap();
-      await frame.waitForFunction(() => document.querySelector('tr[data-row="r2"]').cells[0].getAttribute('data-num') === 'number:1');
-      await frameLoc(p).locator('.ts-fbar button[aria-label="Fill colour"]').tap();
-      await frameLoc(p).locator('.ts-pop button[aria-label="Pink"]').tap();
-      await frame.waitForFunction(() => document.querySelector('tr[data-row="r2"] td').getAttribute('data-fill') === 'pink');
+      await p.waitForTimeout(400);
+      const bar = await frame.evaluate(() => Array.from(document.querySelectorAll('.ts-fbar')).some((b) => b.getClientRects().length > 0));
+      assert(!bar, 'no toolbar in Edit on a phone, with a cell picked');
+      assert(await frame.evaluate(() => document.querySelectorAll('.ts-c[style*="background"], .ts-c[class*="fx-"]').length > 0), 'formats render on a phone');
+      await shot(p, 'after-edit-phone');
       await phone.close();
     });
 

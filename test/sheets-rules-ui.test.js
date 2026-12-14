@@ -371,7 +371,7 @@ async function shot(page, name) {
     });
 
     // ---- phone -------------------------------------------------------------------
-    await test('a phone: rules render; the rules panel and find & replace are bottom sheets', async () => {
+    await test('a phone: rules render; the rules panel is a bottom sheet; no find & replace (no format toolbar)', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -400,11 +400,7 @@ async function shot(page, name) {
       await side.getByRole('button', { name: 'Done', exact: true }).tap();
       await frame.waitForFunction(() => document.querySelectorAll('.ts-c[data-c="1"] .ts-dd').length > 5);
       await side.getByRole('button', { name: 'Close' }).tap();
-      await f.locator('.ts-replace').tap();
-      await f.locator('.ts-find').waitFor();
-      const fr = await frame.evaluate(() => { const r = document.querySelector('.ts-find').getBoundingClientRect(); return { left: r.left, bottom: r.bottom, w: r.width, vw: innerWidth, h: innerHeight }; });
-      assert(fr.left === 0 && Math.abs(fr.w - fr.vw) <= 1 && Math.abs(fr.bottom - fr.h) <= 1, `find is a bottom sheet: ${JSON.stringify(fr)}`);
-      await shot(p, 'find-replace-phone');
+      assert(!(await frame.evaluate(() => Array.from(document.querySelectorAll('.ts-replace')).some((b) => b.getClientRects().length > 0))), 'no find & replace button on a phone');
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert(overflow <= 1, `no sideways page scroll: ${overflow}`);
       await phone.close();

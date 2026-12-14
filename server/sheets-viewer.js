@@ -57,6 +57,7 @@
   // (server/block-lint.js warns about it): compact, at most EMBED_ROWS tall.
   var COMPACT_ROWS = 20, EMBED_ROWS = 15;
   // [structure] the row-number column grows by the row outline's gutter.
+  function phone() { return !!(NARROW && NARROW.matches); }
   function numW() { return (NARROW && NARROW.matches ? 36 : 48) + (S ? S.gutterW() : 0); }
   var hooks = window.__tdocElementHooks = window.__tdocElementHooks || {};
 
@@ -345,7 +346,9 @@
     // hover), no format toolbar, no add-tab or Add row, no editing hint; the
     // search is its icon (the rules above) and the count is small. Nothing is
     // taken away: the first cell picked brings every tool back.
-    '.tdoc-sheet.is-reading .ts-glyph,.tdoc-sheet.is-reading .ts-fbar,.tdoc-sheet.is-reading .ts-tab-add,.tdoc-sheet.is-reading .ts-bar>.ts-note,.tdoc-sheet.is-reading .ts-add-row{display:none!important}',
+    '.tdoc-sheet.is-reading .ts-fbar,.tdoc-sheet.is-reading .ts-tab-add,.tdoc-sheet.is-reading .ts-bar>.ts-note,.tdoc-sheet.is-reading:not(.is-empty) .ts-add-row{display:none!important}',
+    // The type glyph leaves the eye, not the screen reader.
+    '.tdoc-sheet.is-reading .ts-glyph{position:absolute!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;overflow:hidden!important;clip:rect(0 0 0 0)!important;white-space:nowrap!important;border:0!important}',
     // Unseen, not gone: where the chevron was, a press still opens the menu.
     '.tdoc-sheet.is-reading .ts-h [data-act="menu"],.tdoc-sheet.is-reading .ts-cmenu{opacity:0}',
     '.tdoc-sheet.is-reading .ts-h:hover [data-act="menu"],.tdoc-sheet.is-reading .ts-h:focus-within [data-act="menu"],.tdoc-sheet.is-reading .ts-corner:hover .ts-cmenu,.tdoc-sheet.is-reading .ts-cmenu:focus-visible,.tdoc-sheet.is-reading .ts-h [data-act="menu"][aria-expanded="true"]{opacity:1}',
@@ -353,6 +356,12 @@
     // (it was A1's blue ring on load), nor its fill handle. The keyboard's
     // way in (Tab to the grid) picks the first cell.
     '.tdoc-sheet.no-sel .ts-fill{display:none!important}',
+    // A phone (any sheet, whoever may edit it, every mode) has no editing
+    // chrome: no format toolbar, add-tab, editing hint, Add row or Add
+    // column, and no row-height grips down the row numbers, which would take
+    // the finger that meant to scroll. A double-tap still edits the cell; a
+    // header tap sorts; a header's edge still sizes its column.
+    '@media (max-width:640px){.tdoc-sheet .ts-fbar,.tdoc-sheet .ts-tab-add,.tdoc-sheet .ts-bar>.ts-note,.tdoc-sheet .ts-add-row,.tdoc-sheet [data-act="addcol"],.tdoc-sheet .ts-rresize{display:none!important}}',
     // ...and its rows read as a table that fits the column: text wraps and
     // rows grow, columns share the width, at most about 15 rows tall. On a
     // phone, more than three columns read as one card per row. Full screen
@@ -515,16 +524,20 @@
       return tab.defW[k] || (tab.defW[k] = defaultWidth(tab, c));
     });
     tab.wrap = tab.data.columns.map(function (col, c) { var k = colKey(tab, c); return k in loc.wrap ? !!loc.wrap[k] : col.wrap; });
-    // A phone reading a sheet doc's page: the first column (a title, as a
-    // rule) is the one read across, so it wraps to a second line instead of
-    // being cut, within about half the screen, so the next column still
-    // shows. Only while nobody set its width or wrap; never saved.
-    if (expand.page && NARROW && NARROW.matches && tab.data.columns.length) {
+    // A phone on a sheet doc's page: the first column (a title, as a rule)
+    // is the one read across, so it stays at the left as the rest scroll
+    // (frozen: narrow enough to leave the grid 40% to scroll, see
+    // S.frozenCount), and for a reader it wraps to a second line instead of
+    // being cut. Only while nobody set its width (or wrap); never saved. The
+    // wrap is not for an editor, whose Clip on that column must do what it
+    // says.
+    if (expand.page && phone() && tab.data.columns.length) {
       var k0 = colKey(tab, 0), c0 = tab.data.columns[0];
-      if (!(k0 in loc.wrap) && !(k0 in loc.w) && !c0.wrap && !c0.width && tab.index.cols[0].type === 'text') {
-        tab.wrap[0] = true;
-        tab.widths[0] = Math.max(120, Math.min(tab.widths[0], Math.round(innerWidth * 0.55)));
+      if (!(k0 in loc.w) && !c0.width) {
+        var fit = Math.floor((innerWidth - 34) * 0.6) - numW();
+        tab.widths[0] = Math.max(Math.min(120, fit), Math.min(tab.widths[0], fit));
       }
+      if (useLocal() && !(k0 in loc.wrap) && !(k0 in loc.w) && !c0.wrap && !c0.width && tab.index.cols[0].type === 'text') tab.wrap[0] = true;
     }
     tab.align = tab.data.columns.map(function (col, c) { var k = colKey(tab, c); return loc.align[k] || col.align || ''; });
     // A width somebody set (the document's or this reader's own): the flat
@@ -801,16 +814,18 @@
   // Reading (CSS .is-reading): a sheet doc's page or full screen, before
   // the person picks a cell or opens the editor, and not in Edit mode chosen
   // from the menu (modeless editing is always "edit": it waits for a cell).
+  // A phone reads the whole time: its tools never come, so a tap moves
+  // nothing on the screen.
   function reading() {
     if (sel.touched || editor || (canEdit() && !modeless)) engaged = true;
-    return (expand.page || expand.on) && !engaged;
+    return (expand.page || expand.on) && (!engaged || phone());
   }
   // The tools come back once the press that picked a cell is over, and a
   // double-click's second press too (its click, a commented cell opening
   // its thread, the editor opening, lands where it was pressed), and the
   // grid scrolls by what they take above it, so the rows under the finger
   // stay put.
-  var pressing = false, pendingSync = false, syncTimer = null;
+  var pressing = false, pendingSync = false, syncTimer = null, quietScrollUntil = 0, scrolledAt = 0;
   function syncReading(afterPress) {
     if (!ui.root) return;
     ui.root.classList.toggle('no-sel', !sel.touched);
@@ -821,6 +836,9 @@
     if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
     pendingSync = false;
     var top = afterPress === true ? ui.grid.getBoundingClientRect().top : 0;
+    // The scrolls this causes (the grid resizing, the compensation below)
+    // are ours, not the reader's: an editor the double-click opened stays open.
+    quietScrollUntil = Date.now() + 250;
     ui.root.classList.toggle('is-reading', on);
     if (book) renderTabs(); // a single tab's strip (and its +) comes and goes with it
     if (afterPress !== true) return;
@@ -901,6 +919,8 @@
     ui.count.textContent = shown === total ? fmt(total) + (total === 1 ? ' row' : ' rows') : fmt(shown) + ' of ' + fmt(total) + ' rows';
     var m2 = mode();
     ui.addRow.hidden = !canEdit();
+    // An empty sheet keeps Add row while reading: there is no cell to start from.
+    if (ui.root) ui.root.classList.toggle('is-empty', !tab.index.size);
     ui.expand.hidden = expand.on || expand.sheetOnly || !canExpand();
     ui.xhead.hidden = !expand.on;
     ui.close.hidden = ui.alone.hidden = !!expand.alone;
@@ -1366,8 +1386,11 @@
   }
 
   // ---- selection & scrolling -------------------------------------------------------
+  var stayPut = false; // a tap: the cell tapped is where the finger is, and stays there
   function ensureVisible(i, c) {
     var tab = cur(), g = ui.grid;
+    if (stayPut) { if (!renderBody()) paintSelection(); return; }
+    var st = g.scrollTop, sl = g.scrollLeft;
     var top = rowTop(tab, i), hgt = rowH(tab, i), viewH = g.clientHeight - HEAD_H - footH();
     // [structure] frozen rows cover the top of the view, frozen columns its left.
     var frozen = i < S.frozenRows(tab), fh = S.frozenH(tab);
@@ -1379,6 +1402,9 @@
       if (left < g.scrollLeft) g.scrollLeft = left;
       else if (right > g.scrollLeft + g.clientWidth) g.scrollLeft = right - g.clientWidth;
     }
+    // Brought into view for the editor about to open (a double-tap on a cell
+    // half off the screen): that scroll is ours, and leaves the editor open.
+    if (g.scrollTop !== st || g.scrollLeft !== sl) quietScrollUntil = Date.now() + 250;
     if (!renderBody()) paintSelection();
   }
   // The selection drawn on the rows already there. Redrawing the rows under
@@ -2978,7 +3004,8 @@
     });
     var ticking = false;
     ui.grid.addEventListener('scroll', function () {
-      if (editor) commitEdit();
+      scrolledAt = Date.now();
+      if (editor && Date.now() > quietScrollUntil) commitEdit();
       if (ticking) return;
       ticking = true;
       requestAnimationFrame(function () { ticking = false; renderBody(); placeOffscreen(); if (rulesExt) rulesExt.painted(); });
@@ -3001,7 +3028,7 @@
         // In Edit mode a header selects its column (shift: through it), as
         // in a spreadsheet; sorting is in the column's menu. Elsewhere a
         // header sorts.
-        if (canEdit()) { selectColumns(e.shiftKey ? sel.c : c, c); ui.grid.focus({ preventScroll: true }); return; }
+        if (canEdit() && !phone()) { selectColumns(e.shiftKey ? sel.c : c, c); ui.grid.focus({ preventScroll: true }); return; }
         setQuery(Q.toggleSort(cur().query, c, e.shiftKey));
       } else if (act === 'filter') openFilter(c, b);
       else if (act === 'menu') columnMenu(c, b);
@@ -3095,7 +3122,23 @@
       var rows = {}; rows[r] = 0;
       setLayout(tab, { rows: rows });
     }, true);
+    // A finger picks a cell on its tap (the click), not where it lands: a
+    // landing is as often the start of a scroll, or the touch that stops
+    // one (which gets no click, or should not: a finger landing while the
+    // grid still glides is taken as stopping it), and neither picks anything.
+    var touchTap = false;
     rowsOn('pointerdown', function (e) {
+      touchTap = false;
+      if (e.pointerType === 'touch') { touchTap = e.isPrimary && Date.now() - scrolledAt > 150; return; }
+      cellDown(e);
+    });
+    rowsOn('click', function (e) {
+      if (!touchTap) return;
+      touchTap = false;
+      stayPut = true;
+      try { cellDown(e); } finally { stayPut = false; }
+    });
+    function cellDown(e) {
       if (e.button !== 0) return;
       var at = cellFromEvent(e);
       if (!at) return;
@@ -3137,7 +3180,7 @@
         if (type === 'checkbox' && e.target.closest('.ts-check')) { e.preventDefault(); startEdit(); }
         else if (type === 'tags' && wasActive) { e.preventDefault(); startEdit(); }
       }
-    });
+    }
     // Selecting re-renders the rows, which detaches the element the press
     // began on; left to itself the browser would then move focus to <body>
     // and the keyboard would stop reaching the grid. Focus is ours to move.
@@ -3523,9 +3566,18 @@
     renderAll();
   }
   var resizeTimer = null;
+  var lastNarrow = !!(NARROW && NARROW.matches);
   window.addEventListener('resize', function () {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(function () { if (book) { runTab(cur()); layout(); renderHead(); renderBody(true); } }, 60);
+    resizeTimer = setTimeout(function () {
+      if (!book) return;
+      // A phone turned sideways (or back): the page's first-column wrap
+      // follows the width it now has.
+      var narrow = !!(NARROW && NARROW.matches);
+      if (expand.page && narrow !== lastNarrow) book.tabs.forEach(readLayout);
+      lastNarrow = narrow;
+      runTab(cur()); layout(); renderHead(); renderBody(true);
+    }, 60);
   });
 
   window.__tdocSheets = {

@@ -60,10 +60,10 @@ async function shot(page, name) {
   const SHEET_HTML = M.sheetDocumentHtml({ title: 'Roadmap', sheets: [{ name: 'Tasks', columns: [
     { name: 'Task', type: 'text' }, { name: 'Owner', type: 'text' }, { name: 'Points', type: 'number' }, { name: 'Status', type: 'tags' },
   ], rows: Array.from({ length: 12 }, (_, k) => ({ id: `r${k + 1}`, cells: [`Task ${k + 1}`, OWNERS[k % OWNERS.length], String((k + 1) * 2), [k % 3 ? 'open' : 'done']] })) }] });
-  const reset = () => {
+  const reset = (html = SHEET_HTML) => {
     fs.rmSync(docRoot, { recursive: true, force: true });
     fs.mkdirSync(path.join(docRoot, 'v1'), { recursive: true });
-    fs.writeFileSync(path.join(docRoot, 'v1', 'index.html'), SHEET_HTML);
+    fs.writeFileSync(path.join(docRoot, 'v1', 'index.html'), html);
     fs.writeFileSync(path.join(docRoot, 'meta.json'), JSON.stringify({ slug, title: 'Roadmap', versions: [{ n: 1, created: new Date().toISOString() }] }));
   };
   const versions = () => JSON.parse(fs.readFileSync(path.join(docRoot, 'meta.json'))).versions.map((v) => Number(v.n));
@@ -191,6 +191,31 @@ async function shot(page, name) {
       await page.locator('[role="menu"]').waitFor();
       assert(await page.getByRole('menuitemradio', { name: 'Edit', exact: true }).count() === 0, 'the mode switch is still in ⋯');
       await page.keyboard.press('Escape');
+      assert(!page.errors.length, page.errors.join('\n'));
+      await context.close();
+    });
+
+    await test('a double-click on a sheet page being read: the tools coming back mid-typing keep the editor and every letter', async () => {
+      // Long enough to scroll: the tools showing scroll the grid by what they
+      // take, and that scroll must not commit the editor the double-click opened.
+      reset(M.sheetDocumentHtml({ title: 'Roadmap', sheets: [{ name: 'Tasks', columns: [
+        { name: 'Task', type: 'text' }, { name: 'Owner', type: 'text' },
+      ], rows: Array.from({ length: 80 }, (_, k) => ({ id: `r${k + 1}`, cells: [`Task ${k + 1}`, OWNERS[k % OWNERS.length]] })) }] }));
+      const context = await newContext({ idleMs: 60000 });
+      const { page, frame } = await openSheet(context);
+      await page.locator(modeSelector('edit')).waitFor();
+      assert(await frame.evaluate(() => document.querySelector('.tdoc-sheet').classList.contains('is-reading')), 'the page did not open for reading');
+      await cell(frame, 4, 1).dblclick();
+      await frame.locator('.ts-editor').waitFor();
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.type(' and');
+      await frame.waitForFunction(() => !document.querySelector('.tdoc-sheet').classList.contains('is-reading'), null, { timeout: 3000 });
+      await page.waitForTimeout(500);
+      assert(await frame.locator('.ts-editor').count() === 1, 'the editor closed when the tools came back');
+      await page.keyboard.type(' Zoe');
+      await page.keyboard.press('Enter');
+      await frame.waitForFunction(() => document.querySelectorAll('table[data-tdoc-sheet] tbody tr')[4].children[1].textContent === 'Eli and Zoe', null, { timeout: 3000 })
+        .catch(async () => { throw new Error(`the cell reads ${JSON.stringify(await tdText(frame, 4, 1))}`); });
       assert(!page.errors.length, page.errors.join('\n'));
       await context.close();
     });
