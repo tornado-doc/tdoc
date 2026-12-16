@@ -31,6 +31,33 @@ body,
   background: #fff;
 }
 
+/* A sheet doc (document-shell.jsx): the page is the screen, fixed. Only the
+   sheet's grid, inside the frame, scrolls. position:fixed on body is what
+   stops iOS Safari's rubber band on a page that fits; overscroll-behavior
+   stops a drag that reaches the grid's (or the frame's) edge from moving the
+   page in browsers that honour it. */
+html.tdoc-sheet-doc,
+html.tdoc-sheet-doc body {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+html.tdoc-sheet-doc body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+}
+html.tdoc-sheet-doc #tdoc-shell-root,
+html.tdoc-sheet-doc .tdoc-document-app {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+}
+html.tdoc-sheet-doc .tdoc-doc-frame {
+  min-height: 0;
+}
+
 #tdoc-shell-root {
   display: flex;
   flex-direction: column;

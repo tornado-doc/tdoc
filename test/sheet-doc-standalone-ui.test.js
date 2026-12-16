@@ -55,6 +55,9 @@ function waitForServer(port, timeout = 8000) {
   const titleCols = [{ name: '标题', type: 'text' }, ...wideCols.slice(1)];
   const titleRows = Array.from({ length: 25 }, (_, r) => ({ id: `t${r + 1}`, cells: titleCols.map((col, c) => (c ? String((r + 1) * (c + 3)) : `第${r + 1}个视频：程序员如何做出月营收四十万刀的App`)) }));
   writeDoc('titles', 'Titles', M.sheetDocumentHtml({ title: 'Titles', sheets: [{ name: 'videos', columns: titleCols, rows: titleRows }] }));
+  // An empty note, as an edit that cleared its line leaves it (the live doc
+  // the phone report came from had one): it must not take a band at the top.
+  writeDoc('blank-note', 'Blank note', M.sheetDocumentHtml({ title: 'Blank note', sheets: [{ name: 'videos', columns: titleCols, rows: titleRows }] }).replace(/(<table)/, '<p class="sheet-note"><br></p>$1'));
   writeDoc('weekly', 'Weekly', `<!doctype html><html><head><meta charset="utf-8"><title>Weekly</title></head><body><main><h1>Weekly</h1><p>This week's numbers:</p><figure data-tdoc-embed="sheet" data-src="/d/videos" data-rows="4"><a href="/d/videos">Videos</a></figure><p>After the embed.</p></main></body></html>`);
   // Sheet docs the page must not take over (each would leave something
   // unseen under the fixed sheet), and one it must: a note holding an <h1>.
@@ -341,17 +344,29 @@ function waitForServer(port, timeout = 8000) {
         assert(!before.tabs, 'one tab: no tab strip');
         assert(!before.glyphs && !before.menus, `no type marks or column menus: ${JSON.stringify(before)}`);
         assert(before.glyphNames === 17, `the column types stay named for a screen reader: ${before.glyphNames}`);
-        assert(before.search <= 40, `the search is its icon: ${before.search}px`);
+        assert(mobile ? before.search === 0 : before.search <= 40, `the search is its icon (none on a phone): ${before.search}px`);
         await shot(page, `sheet-doc-reading-${label}`);
         if (!mobile) {
           // A header's menu shows on its hover.
           await frame.locator('.ts-h[data-c="1"]').hover();
           assert(await doc.evaluate(() => getComputedStyle(document.querySelector('.ts-h[data-c="1"] [data-act="menu"]')).opacity === '1'), 'the column menu on hover');
         }
-        // The search opens on a tap.
-        await frame.locator('.ts-search').click();
-        assert(await doc.evaluate(() => document.querySelector('.ts-search').getBoundingClientRect().width > 120), 'the search opens');
-        await doc.evaluate(() => document.activeElement.blur());
+        if (mobile) {
+          // A phone shows the bar and the grid only: the search row waits in
+          // the shell's ⋯ (Search this sheet), and goes again once left empty.
+          assert(!(await doc.evaluate(() => document.querySelector('.ts-bar').getClientRects().length)), 'no search row on a phone');
+          await page.locator('.tdoc-bar [aria-label="More actions"]').click();
+          await page.locator('[data-action="sheet-search"]').click();
+          await doc.waitForFunction(() => document.activeElement === document.querySelector('.ts-search input'), null, { timeout: 3000 });
+          assert(await doc.evaluate(() => document.querySelector('.ts-search').getBoundingClientRect().width > 120), 'the search opens from ⋯');
+          await doc.evaluate(() => document.activeElement.blur());
+          await doc.waitForFunction(() => !document.querySelector('.ts-bar').getClientRects().length, null, { timeout: 3000 });
+        } else {
+          // The search opens on a tap.
+          await frame.locator('.ts-search').click();
+          assert(await doc.evaluate(() => document.querySelector('.ts-search').getBoundingClientRect().width > 120), 'the search opens');
+          await doc.evaluate(() => document.activeElement.blur());
+        }
         if (mobile) {
           // A phone keeps reading: the tap picks the cell, and nothing moves.
           const top0 = await doc.evaluate(() => document.querySelector('.ts-grid').getBoundingClientRect().top);
@@ -373,7 +388,7 @@ function waitForServer(port, timeout = 8000) {
         assert(await two.evaluate(() => document.querySelector('.tdoc-sheet .ts-tabs').getClientRects().length > 0), 'two tabs: the strip');
       });
 
-      if (mobile) await test(`${label}: for a reader the first column wraps rather than cut its text, leaving room for the next; an editor's Clip stays`, async () => {
+      if (mobile) await test(`${label}: the first column wraps rather than cut its text, leaving room for the next, for a reader and (a phone does not edit) an editor`, async () => {
         const firstCol = (doc) => doc.evaluate(() => {
           const c = document.querySelector('.ts-row[data-i="0"] .ts-c[data-c="0"]'), next = document.querySelector('.ts-row[data-i="0"] .ts-c[data-c="1"]');
           return { wrap: c.classList.contains('is-wrap'), w: c.getBoundingClientRect().width, nextLeft: next.getBoundingClientRect().left, inner: innerWidth };
@@ -391,7 +406,7 @@ function waitForServer(port, timeout = 8000) {
         await reader.close();
         await page.goto('about:blank');
         const { doc } = await open(page, '/d/videos');
-        assert(!(await firstCol(doc)).wrap, 'an editor\'s first column is as the doc has it');
+        assert((await firstCol(doc)).wrap, 'an editor\'s phone reads it wrapped too');
       });
 
       // A phone, signed in as the owner (an editor), modeless or not: no
@@ -457,27 +472,188 @@ function waitForServer(port, timeout = 8000) {
         await ctx.close();
       });
 
-      // A phone has no chevrons: a long press on a header opens its menu for
-      // an editor; a tap still sorts.
-      if (mobile) await test(`${label}: an editor's long press on a column header opens its menu; a tap sorts`, async () => {
-        await page.goto('about:blank');
-        const { frame, doc } = await open(page, '/d/titles');
-        const cdp = await page.context().newCDPSession(page);
-        const h = await frame.locator('.ts-h[data-c="1"]').boundingBox();
-        const x = Math.round(h.x + 20), y = Math.round(h.y + h.height / 2);
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 7 }] });
-        await page.waitForTimeout(800);
+      // A phone views and comments only, for an editor too (Julie,
+      // 2026-12-15): a double-tap on a cell opens no editor, a long press on
+      // a header opens no menu, and nothing types into a cell; a header tap
+      // still sorts (the reader's own view) and a tap on a cell comments.
+      if (mobile) for (const modelessEdit of [true, false]) await test(`${label}: an editor's phone (modelessEdit ${modelessEdit}) edits nothing: no editor on a double-tap, no menu on a long press; a tap sorts, a cell tap comments`, async () => {
+        const ctx = await browser.newContext({ viewport, isMobile: true, hasTouch: true });
+        await ctx.addInitScript((m) => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { sheetEmbeds: true, modelessEdit: m }); }, modelessEdit);
+        // As a published doc whose owner is signed in (Edit is theirs).
+        await ctx.route(/\/d\/titles(\?.*)?$/, async (route) => {
+          const response = await route.fetch();
+          const body = (await response.text()).replace(/window\.__TDOC_SHELL__ = (.*?);<\/script>/, (_, json) => `window.__TDOC_SHELL__ = ${JSON.stringify({ ...JSON.parse(json), mode: 'published' })};</script>`);
+          await route.fulfill({ response, body });
+        });
+        const p = await ctx.newPage();
+        const errs = [];
+        p.on('pageerror', (error) => errs.push(error.message));
+        const { frame, doc } = await open(p, '/d/titles');
+        if (!modelessEdit) {
+          // Edit mode, chosen from ⋯.
+          await p.locator('.tdoc-bar [aria-label="More actions"]').click();
+          await p.locator('[data-action="mode-edit"]').click();
+          await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit', null, { timeout: 5000 });
+          await p.keyboard.press('Escape').catch(() => {});
+        }
+        assert(await doc.evaluate(() => document.documentElement.getAttribute('data-tdoc-interaction-mode')) === 'edit', 'in Edit');
+        const hidden = await doc.evaluate(() => {
+          const shown = (el) => !!el && el.getClientRects().length > 0;
+          return ['.ts-resize', '.ts-rresize', '.ts-fbar', '.ts-tab-add', '.ts-add-row'].filter((q) => Array.from(document.querySelectorAll('.tdoc-sheet ' + q)).some(shown));
+        });
+        assert(!hidden.length, `no editing chrome or grips: ${JSON.stringify(hidden)}`);
+        const cdp = await ctx.newCDPSession(p);
+        // Edit's bar in the shell resizes the frame and the grid redraws its
+        // header and rows: a box is read once they are there again.
+        const boxOf = async (loc) => { let b = null; for (let k = 0; k < 30 && !b; k++) { b = await loc.boundingBox(); if (!b) await p.waitForTimeout(100); } return b; };
+        await p.waitForTimeout(300);
+        // A long press on a header: no menu.
+        const h = await boxOf(frame.locator('.ts-h[data-c="1"]'));
+        const hx = Math.round(h.x + 20), hy = Math.round(h.y + h.height / 2);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: hx, y: hy, id: 7 }] });
+        await p.waitForTimeout(800);
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        await frame.locator('[role="menu"]').waitFor({ timeout: 3000 });
-        await page.waitForTimeout(300);
-        assert(await frame.locator('[role="menu"]').isVisible(), 'the column menu stays open after the finger lifts');
-        assert((await doc.evaluate(() => window.__tdocSheets.tabs()[0].query.sort.length)) === 0, 'a long press does not sort');
-        await page.keyboard.press('Escape');
-        await doc.evaluate(() => document.activeElement && document.activeElement.blur());
-        await frame.locator('[role="menu"]').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+        await p.waitForTimeout(400);
+        assert(await frame.locator('[role="menu"]').count() === 0, 'a long press opens no column menu');
+        // A double-tap on a cell: no editor; typing changes nothing.
+        const c = await boxOf(frame.locator('.ts-row[data-i="2"] .ts-c[data-c="1"]'));
+        const cx = Math.round(c.x + 20), cy = Math.round(c.y + c.height / 2);
+        const was = await doc.evaluate(() => document.querySelectorAll('table[data-tdoc-sheet] tbody tr')[2].children[1].textContent);
+        await p.touchscreen.tap(cx, cy);
+        await p.waitForTimeout(80);
+        await p.touchscreen.tap(cx, cy);
+        await p.waitForTimeout(600);
+        assert(await frame.locator('.ts-editor').count() === 0, 'a double-tap opens no cell editor');
+        await p.keyboard.type('9');
+        await p.waitForTimeout(300);
+        assert(await frame.locator('.ts-editor').count() === 0, 'typing opens no cell editor');
+        assert(await doc.evaluate(() => document.querySelectorAll('table[data-tdoc-sheet] tbody tr')[2].children[1].textContent) === was, 'the cell is unchanged');
+        // Comments still work: modeless, the picked cell's pill; otherwise a
+        // tap on the cell (a phone's Edit comments as Comment mode does).
+        if (modelessEdit) await frame.locator('.ts-c .tdoc-comment-pill').first().tap();
+        await p.locator('.tdoc-popup textarea').first().waitFor({ timeout: 5000 });
+        await p.keyboard.press('Escape');
+        await p.locator('.tdoc-popup textarea').first().waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+        // The column's chevron (unseen while reading, still pressable) and
+        // the corner's view menu: wrap, alignment and freeze are this
+        // person's own view on a phone, as a reader's are; nothing is
+        // written into the doc, and there is nothing to Save.
+        const tableHtml = () => doc.evaluate(() => document.querySelector('table[data-tdoc-sheet]').outerHTML);
+        const html0 = await tableHtml();
+        const pick = async (open, name) => {
+          await open();
+          await frame.locator('.ts-pop').waitFor({ timeout: 3000 });
+          await frame.locator('.ts-pop .ts-mi').filter({ hasText: name }).first().tap();
+          await frame.locator('.ts-pop').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+          await p.waitForTimeout(300);
+        };
+        const chevron = async () => { await frame.locator('.ts-h[data-c="1"] [data-act="menu"]').scrollIntoViewIfNeeded(); await frame.locator('.ts-h[data-c="1"] [data-act="menu"]').tap({ force: true }); };
+        await pick(chevron, /^Wrap text$/);
+        await pick(chevron, /^Center$/);
+        await pick(() => frame.locator('.ts-cmenu').tap({ force: true }), /^2 rows$/);
+        const view = await doc.evaluate(() => ({ wrap: !!document.querySelector('.ts-row .ts-c[data-c="1"].is-wrap'), frozen: window.__tdocSheets.structure().frozenRows }));
+        assert(view.wrap && view.frozen === 2, `the view changed for this person: ${JSON.stringify(view)}`);
+        await p.waitForTimeout(1800); // past the widths' save delay
+        assert(await tableHtml() === html0, 'the doc\'s table is unchanged');
+        assert(!fs.existsSync(path.join(root, 'titles', 'v2')), 'no version was published');
+        // Modeless: no Save at all. Edit chosen from ⋯ keeps the shell's bar
+        // (plain docs on a phone are another change), with nothing to save.
+        const saveBtn = await p.evaluate(() => Array.from(document.querySelectorAll('button')).filter((b) => b.getClientRects().length && !b.disabled && /^Save$/.test(b.textContent.trim())).length);
+        assert(saveBtn === 0, 'no Save button to press');
+        const draft = await doc.evaluate(() => ({ align: document.querySelector('.ts-row .ts-c[data-c="1"]').style.textAlign || getComputedStyle(document.querySelector('.ts-row .ts-c[data-c="1"]')).textAlign }));
+        assert(/center/.test(draft.align), `centred for this person: ${JSON.stringify(draft)}`);
+        // A header tap still sorts.
         await frame.locator('.ts-h[data-c="1"] .ts-hname').tap();
         await doc.waitForFunction(() => window.__tdocSheets.tabs()[0].query.sort.length === 1, null, { timeout: 3000 });
         await cdp.detach();
+        assert(!errs.length, errs.join('; '));
+        await ctx.close();
+      });
+
+      // The phone report (Julie, 2026-12-15): a blank band at the top, and
+      // the page moving under a swipe. The shell's page is locked (no scroll,
+      // no bounce), the grid starts right under the bar (an empty note takes
+      // no room, the search row waits in ⋯), and a swipe moves the grid only.
+      if (mobile) await test(`${label}: a sheet doc's page is fixed under the bar: no top gap, no page scroll, the grid scrolls`, async () => {
+        const ctx = await browser.newContext({ viewport, isMobile: true, hasTouch: true });
+        const p = await ctx.newPage();
+        const { doc } = await open(p, '/d/blank-note');
+        const shell = await p.evaluate(() => {
+          const cs = (el) => getComputedStyle(el);
+          const bar = document.querySelector('.tdoc-bar').getBoundingClientRect(), frame = document.querySelector('iframe[aria-label="Document content"]').getBoundingClientRect();
+          return { barBottom: bar.bottom, frameTop: frame.top, frameBottom: frame.bottom, innerH: innerHeight, html: [cs(document.documentElement).overflowY, cs(document.documentElement).overscrollBehaviorY], body: [cs(document.body).overflowY, cs(document.body).overscrollBehaviorY, cs(document.body).position], extra: document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight };
+        });
+        assert(shell.html.join() === 'hidden,none' && shell.body.join() === 'hidden,none,fixed', `the shell's page is locked: ${JSON.stringify(shell)}`);
+        assert(shell.extra <= 0 && Math.abs(shell.frameTop - shell.barBottom) <= 1 && Math.abs(shell.frameBottom - shell.innerH) <= 1, `the frame fills the rest: ${JSON.stringify(shell)}`);
+        const inner = () => doc.evaluate(() => {
+          const g = document.querySelector('.tdoc-sheet .ts-grid');
+          const note = document.querySelector('.sheet-note');
+          return { gridTop: g.getBoundingClientRect().top, headTop: document.querySelector('.ts-head').getBoundingClientRect().top, st: g.scrollTop, sl: g.scrollLeft, scrollY, scrollX, note: note.getClientRects().length };
+        });
+        const before = await inner();
+        assert(!before.note, 'the empty note takes no room');
+        assert(before.gridTop <= 12, `the grid starts right under the bar: ${before.gridTop}px into the frame`);
+        // Finger swipes, up and sideways, over the grid and over the bar.
+        const cdp = await ctx.newCDPSession(p);
+        const swipe = async (x0, y0, x1, y1) => {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: y0, id: 3 }] });
+          for (let k = 1; k <= 10; k++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + (x1 - x0) * k / 10, y: y0 + (y1 - y0) * k / 10, id: 3 }] }); await p.waitForTimeout(16); }
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await p.waitForTimeout(400);
+        };
+        const w = viewport.width;
+        await swipe(w / 2, 600, w / 2, 250);
+        await swipe(w - 40, 500, 80, 500);
+        await swipe(w / 2, 20, w / 2, 400);
+        const after = await inner();
+        const outer = await p.evaluate(() => [scrollX, scrollY, document.scrollingElement.scrollTop]);
+        assert(after.st > 0 && after.sl > 0, `the grid scrolled under the swipes: ${JSON.stringify(after)}`);
+        assert(after.scrollY === 0 && after.scrollX === 0 && outer.every((v) => v === 0), `neither page moved: ${JSON.stringify([after, outer])}`);
+        assert(after.gridTop === before.gridTop && after.headTop === before.headTop, `the grid and its header row stay put: ${JSON.stringify([before, after])}`);
+        await shot(p, 'sheet-doc-phone-fixed');
+        await cdp.detach();
+        await ctx.close();
+      });
+
+      // A narrow desktop window (600px, a mouse: not a phone) still edits:
+      // a phone is a touch screen with no hover, not a width.
+      if (!mobile) await test('a 600px desktop window with a mouse still edits a cell', async () => {
+        const ctx = await browser.newContext({ viewport: { width: 600, height: 800 } });
+        await ctx.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { modelessEdit: true }); });
+        await ctx.route(/\/d\/titles(\?.*)?$/, async (route) => {
+          const response = await route.fetch();
+          const body = (await response.text()).replace(/window\.__TDOC_SHELL__ = (.*?);<\/script>/, (_, json) => `window.__TDOC_SHELL__ = ${JSON.stringify({ ...JSON.parse(json), mode: 'published' })};</script>`);
+          await route.fulfill({ response, body });
+        });
+        const p = await ctx.newPage();
+        const { frame, doc } = await open(p, '/d/titles');
+        assert(!(await doc.evaluate(() => matchMedia('(pointer:coarse)').matches)), 'a fine pointer');
+        await frame.locator('.ts-row[data-i="3"] .ts-c[data-c="1"]').dblclick();
+        await frame.locator('.ts-editor').waitFor({ timeout: 4000 });
+        await p.keyboard.press('Escape');
+        await ctx.close();
+      });
+
+      // On a desktop, an editor's format toolbar sits right under the bar (an
+      // empty note left a blank band above it, and the grid's flex squeezed
+      // the toolbar).
+      if (!mobile) await test(`${label}: an editor's format toolbar sits right under the bar, at its full height`, async () => {
+        const ctx = await browser.newContext({ viewport });
+        await ctx.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { modelessEdit: true }); });
+        await ctx.route(/\/d\/blank-note(\?.*)?$/, async (route) => {
+          const response = await route.fetch();
+          const body = (await response.text()).replace(/window\.__TDOC_SHELL__ = (.*?);<\/script>/, (_, json) => `window.__TDOC_SHELL__ = ${JSON.stringify({ ...JSON.parse(json), mode: 'published' })};</script>`);
+          await route.fulfill({ response, body });
+        });
+        const p = await ctx.newPage();
+        const { frame, doc } = await open(p, '/d/blank-note');
+        await frame.locator('.ts-row[data-i="2"] .ts-c[data-c="1"]').click();
+        await doc.waitForFunction(() => { const b = document.querySelector('.ts-fbar'); return b && b.getClientRects().length > 0; }, null, { timeout: 4000 });
+        const fbar = await doc.evaluate(() => { const r = document.querySelector('.ts-fbar').getBoundingClientRect(); return { top: r.top, h: r.height }; });
+        assert(fbar.top <= 12, `the toolbar starts under the bar: ${fbar.top}px into the frame`);
+        assert(fbar.h >= 34, `the toolbar keeps its height: ${fbar.h}px`);
+        await shot(p, 'sheet-doc-desktop-editor-toolbar');
+        await ctx.close();
       });
 
       // A wide touch screen (a tablet) gets the tools back after a tap, as a

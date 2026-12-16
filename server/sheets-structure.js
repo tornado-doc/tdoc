@@ -422,7 +422,9 @@ function SheetStructure(api) {
 
   // ---- freeze ----------------------------------------------------------------------------------
   function setFreeze(tab, rows, cols) {
-    if (api.config.canEditDoc) {
+    // An editor's freeze is the document's; a phone's (mayEditDoc) is a
+    // reader's own, as everyone's there.
+    if (api.mayEditDoc()) {
       docChange(tab, [tab.table], FREEZE_ATTRS, function () {
         O.writeFreeze(tab.table, rows, cols);
         if (rows !== undefined) delete tab.ov.fr;
@@ -681,7 +683,7 @@ function SheetStructure(api) {
       Object.keys(src).slice(-MAX_KEYS).forEach(function (k) { if (typeof src[k] === 'boolean' && /^[1-3]:/.test(k) && k.length <= 210) ov[ax][k] = src[k]; });
     });
     // A reader's freeze only: an editor's is the document's.
-    if (!api.config.canEditDoc) {
+    if (!api.mayEditDoc()) {
       if (o.fr != null) ov.fr = O.cleanFreeze(o.fr, 0);
       if (o.fc != null) ov.fc = O.cleanFreeze(o.fc, 1);
     }

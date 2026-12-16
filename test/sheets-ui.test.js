@@ -751,10 +751,12 @@ ${M.tableHtml({ name: 'Inventory', columns: [{ name: 'Item', type: 'text' }, { n
       });
       assert(m.overflow <= 1, `page scrolls sideways: ${JSON.stringify(m)}`);
       assert(m.gridRight <= m.vw + 1 && m.gridScrolls, JSON.stringify(m));
-      // A sheet doc's page opens reading (sheet-doc-standalone-ui): the
-      // search is its icon; pressed, it spans the width.
-      assert(m.searchW <= 40, `search is its icon while reading: ${JSON.stringify(m)}`);
-      await f.locator('.ts-search').tap();
+      // A sheet doc's page on a phone (sheet-doc-standalone-ui) is the bar
+      // and the grid: the search waits in the shell's ⋯, and spans the row.
+      assert(m.searchW === 0, `no search row on a phone's sheet page: ${JSON.stringify(m)}`);
+      await p.locator('.tdoc-bar [aria-label="More actions"]').tap();
+      await p.locator('[data-action="sheet-search"]').tap();
+      await frame.waitForFunction(() => document.querySelector('.ts-search').getBoundingClientRect().width > 0);
       const opened = await frame.evaluate(() => document.querySelector('.ts-search').getBoundingClientRect().width);
       assert(opened >= m.gridW - 100, `search spans the row (beside the count) once pressed: ${opened} of ${m.gridW}`);
       await frame.evaluate(() => document.activeElement.blur());
@@ -768,6 +770,8 @@ ${M.tableHtml({ name: 'Inventory', columns: [{ name: 'Item', type: 'text' }, { n
       await f.getByRole('menuitem', { name: 'Filter…' }).tap();
       await f.locator('.ts-pop .ts-val', { hasText: 'urgent' }).locator('input').tap();
       await frame.waitForFunction(() => document.querySelector('.ts-count').textContent === '6 of 30 rows');
+      // A filter on: the search row shows it (its chip, the count).
+      assert(await frame.evaluate(() => document.querySelector('.ts-count').getClientRects().length > 0), 'the filtered count shows');
       await shot(p, 'sheet-phone-filter');
       await phone.close();
     });

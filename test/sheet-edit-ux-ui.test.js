@@ -69,7 +69,7 @@ function waitForServer(port, timeout = 8000) {
       phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
     };
     for (const slug of Object.keys(devices)) {
-      await test(`${slug}: no Comment-on-sheet button; Edit is the grid; Hide and Delete lead the column menu and save; no blue frame on the editor or the grid`, async () => {
+      await test(`${slug}: no Comment-on-sheet button; Edit is the grid; ${slug === 'phone' ? 'the column menu edits nothing on a phone' : 'Hide and Delete lead the column menu and save'}; no blue frame on the editor or the grid`, async () => {
         const context = await browser.newContext(devices[slug]);
         await context.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
         const page = await context.newPage();
@@ -123,6 +123,16 @@ function waitForServer(port, timeout = 8000) {
           const pop = document.querySelector('.ts-pop'), box = pop.getBoundingClientRect();
           return [...pop.querySelectorAll('.ts-mi')].slice(0, 4).map((b) => { const r = b.getBoundingClientRect(); return { t: b.textContent.trim(), seen: r.top >= box.top && r.bottom <= box.bottom }; });
         });
+        if (slug === 'phone') {
+          // A phone views and comments only, in Edit too (Julie, 2026-12-15):
+          // the column's menu holds a reader's tools, nothing that edits.
+          const all = await frame.evaluate(() => [...document.querySelectorAll('.ts-pop .ts-mi')].map((b) => b.textContent.trim()));
+          assert(!all.some((t) => /^(Insert column|Hide column|Delete column|Rename)/.test(t)), `a phone's column menu edits nothing: ${JSON.stringify(all)}`);
+          await shot('colmenu');
+          assert(!errors.length, `page errors: ${errors.join(' | ')}`);
+          await context.close();
+          return;
+        }
         assert(JSON.stringify(menu.map((x) => x.t)) === JSON.stringify(['Insert column left', 'Insert column right', 'Hide column C', 'Delete column']), `menu leads with structure: ${JSON.stringify(menu)}`);
         assert(menu.every((x) => x.seen), `all four in view without scrolling: ${JSON.stringify(menu)}`);
         await shot('colmenu');

@@ -497,7 +497,7 @@ async function shot(page, name) {
       assert(s.rows === 4, JSON.stringify(s));
     });
 
-    await test('a phone: cards with a summary card; taps on a toggle, the corner menu (a bottom sheet) and the open tab\'s menu in Edit', async () => {
+    await test('a phone: cards with a summary card; taps on a toggle and the corner menu (a bottom sheet); no tab menu in Edit', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -523,10 +523,12 @@ async function shot(page, name) {
         await frame.waitForFunction(() => window.__tdocSheets.structure().shown === 29);
         await chooseMode(p, 'Edit');
         await frameMode(frame, 'edit');
+        // A phone views and comments only (Julie, 2026-12-15): in Edit, the
+        // open tab's tap opens no tab menu.
         await f.getByRole('tab', { name: 'Tasks' }).tap();
-        await f.getByRole('menuitem', { name: 'Rename…' }).waitFor({ timeout: 5000 });
+        await p.waitForTimeout(600);
+        assert(await f.getByRole('menuitem', { name: 'Rename…' }).count() === 0, 'a phone opened the tab menu');
         await shot(p, 'structure-tab-menu-phone');
-        await p.keyboard.press('Escape');
       } finally { await phone.close(); }
     });
 

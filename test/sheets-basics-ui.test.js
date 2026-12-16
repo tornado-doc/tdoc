@@ -116,7 +116,11 @@ async function shot(page, name) {
       await page.waitForURL(new RegExp(`/d/${slug}/v/${v}`), { timeout: 10000 });
     }
     async function dragBy(p, locator, dx, dy) {
-      const box = await locator.boundingBox();
+      // A sheet doc's frame takes the editor bar's height from the locked
+      // shell page, and the grid redraws its header for the new size: the
+      // grip is there again a moment later.
+      let box = null;
+      for (let k = 0; k < 30 && !box; k++) { box = await locator.boundingBox(); if (!box) await p.waitForTimeout(100); }
       const x = box.x + box.width / 2, y = box.y + box.height / 2;
       await p.mouse.move(x, y);
       await p.mouse.down();
@@ -543,7 +547,7 @@ async function shot(page, name) {
     });
 
     // ---- phone -------------------------------------------------------------
-    await test('a phone: modes, a tap comments, a touch drag on a header edge resizes the column', async () => {
+    await test('a phone: modes, a tap comments, no column grips (a phone does not edit)', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -560,45 +564,27 @@ async function shot(page, name) {
       await f.locator('.ts-row[data-i="2"] .ts-c[data-c="0"]').tap();
       await p.locator('textarea').first().waitFor({ timeout: 5000 });
       await shot(p, 'mode-comment-phone');
-      // A fresh load for the drag, with nothing open over the page: an
-      // owner's drag in Read mode is saved as it is on a desktop.
+      // A phone views and comments only (Julie, 2026-12-15): no column
+      // grips, in the grid or the flat view, for an owner either; nothing
+      // is saved, and the page does not scroll sideways.
       frame = await open('phone', { viewPage: p });
       await chooseMode(p, 'Read');
       await frameMode(frame, 'read');
-      // A finger drag (CDP touch events) on the frozen first column's edge.
-      const grip = await f.locator('.ts-h[data-c="0"] .ts-resize').boundingBox();
-      const iframeBox = await p.locator('iframe[aria-label="Document content"]').boundingBox();
-      const w0 = await frame.evaluate(() => document.querySelector('.ts-h[data-c="0"]').getBoundingClientRect().width);
-      const cdp = await phone.newCDPSession(p);
-      const x = grip.x + grip.width / 2, y = grip.y + grip.height / 2;
-      assert(grip.width >= 20, `a finger-sized grip: ${grip.width}px`);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
-      for (let k = 1; k <= 6; k++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + k * 10, y, id: 1 }] }); await p.waitForTimeout(30); }
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      await waitForVersion('phone', 2);
-      const w1 = Number((saved('phone', 2).match(/<th[^>]*data-key="c1"[^>]*data-width="(\d+)"/) || [])[1]);
-      assert(Math.abs(w1 - (w0 + 60)) <= 3, `touch resize ${w0} → ${w1} (frame at ${iframeBox.y})`);
+      const grips = () => p.frames().find((x) => x.url().includes('/frame')).evaluate(() => Array.from(document.querySelectorAll('.tdoc-sheet .ts-resize, .tdoc-sheet .ts-rresize')).filter((g) => g.getClientRects().length > 0).length);
+      assert(await grips() === 0, 'no grips on a phone');
       assert(!(await p.locator('.tdoc-editor-toolbar').count()), 'phone: no Save bar');
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert(overflow <= 1, `no sideways page scroll: ${overflow}`);
       await shot(p, 'resize-column-phone');
-      // The flat view on a phone (three columns read as a table): the same.
       await p.goto('about:blank');
       await p.goto(`${base}/d/flat-phone/v/1`);
       await frameLoc(p).locator('.ts-flat th').first().waitFor({ timeout: 15000 });
       frame = p.frames().find((x) => x.url().includes('/frame'));
       await chooseMode(p, 'Read');
       await frameMode(frame, 'read');
-      const fg = await frameLoc(p).locator('.ts-flat th[data-c="1"] .ts-resize').boundingBox();
-      assert(fg && fg.width >= 20, `a finger-sized grip in the flat view: ${fg && fg.width}px`);
-      const fw0 = await frame.evaluate(() => document.querySelector('.ts-flat th[data-c="1"]').getBoundingClientRect().width);
-      const fx = fg.x + fg.width / 2, fy = fg.y + fg.height / 2;
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: fx, y: fy, id: 2 }] });
-      for (let k = 1; k <= 6; k++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: fx + k * 10, y: fy, id: 2 }] }); await p.waitForTimeout(30); }
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      await waitForVersion('flat-phone', 2);
-      const fw1 = Number((saved('flat-phone', 2).match(/<th[^>]*data-key="c2"[^>]*data-width="(\d+)"/) || [])[1]);
-      assert(Math.abs(fw1 - (fw0 + 60)) <= 3, `flat touch resize ${fw0} → ${fw1}`);
+      assert(await grips() === 0, 'no grips in the flat view on a phone');
+      await p.waitForTimeout(500);
+      assert(!fs.existsSync(path.join(root, 'phone', 'v2')) && !fs.existsSync(path.join(root, 'flat-phone', 'v2')), 'nothing saved from a phone');
       const overflow2 = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert(overflow2 <= 1, `no sideways page scroll: ${overflow2}`);
       await shot(p, 'flat-resize-phone');

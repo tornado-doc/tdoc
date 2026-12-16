@@ -434,19 +434,22 @@ async function shot(page, name) {
       await context.close();
     });
 
-    await test('phone: tap a cell, type, it saves', async () => {
+    // A phone views and comments only, an editor too (Julie, 2026-12-15).
+    await test('phone: tap a cell, type: nothing is edited; the cell pill comments', async () => {
       reset();
       const context = await newContext({ mobile: true, idleMs: 2500 });
       const { page, frame } = await openSheet(context);
       await page.locator(modeSelector('edit')).waitFor();
       await cell(frame, 0, 1).tap();
       await page.keyboard.type('Pho');
-      await frame.locator('.ts-editor').waitFor();
+      await page.waitForTimeout(500);
+      assert(await frame.locator('.ts-editor').count() === 0, 'a phone got a cell editor');
+      assert(await tdText(frame, 0, 1) !== 'Pho', 'a phone edited a cell');
       await shot(page, 'sheet-modeless-phone');
-      await page.keyboard.press('Enter');
-      await frame.waitForFunction(() => document.querySelectorAll('table[data-tdoc-sheet] tbody tr')[0].children[1].textContent === 'Pho');
-      await until(() => latest() === 2, 10000);
-      assert(latest() === 2 && versionHtml(2).includes('>Pho<'), 'the phone edit did not publish');
+      await frame.locator('.ts-c .tdoc-comment-pill').first().tap();
+      await page.locator('.tdoc-popup textarea').first().waitFor({ timeout: 5000 });
+      await page.waitForTimeout(1500);
+      assert(latest() === 1, 'a version was published from a phone');
       assert(!page.errors.length, page.errors.join('\n'));
       await context.close();
     });
