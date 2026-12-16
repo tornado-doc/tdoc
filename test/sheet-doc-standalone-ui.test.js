@@ -503,8 +503,12 @@ function waitForServer(port, timeout = 8000) {
         });
         assert(!hidden.length, `no editing chrome or grips: ${JSON.stringify(hidden)}`);
         const cdp = await ctx.newCDPSession(p);
+        // Edit's bar in the shell resizes the frame and the grid redraws its
+        // header and rows: a box is read once they are there again.
+        const boxOf = async (loc) => { let b = null; for (let k = 0; k < 30 && !b; k++) { b = await loc.boundingBox(); if (!b) await p.waitForTimeout(100); } return b; };
+        await p.waitForTimeout(300);
         // A long press on a header: no menu.
-        const h = await frame.locator('.ts-h[data-c="1"]').boundingBox();
+        const h = await boxOf(frame.locator('.ts-h[data-c="1"]'));
         const hx = Math.round(h.x + 20), hy = Math.round(h.y + h.height / 2);
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: hx, y: hy, id: 7 }] });
         await p.waitForTimeout(800);
@@ -512,7 +516,7 @@ function waitForServer(port, timeout = 8000) {
         await p.waitForTimeout(400);
         assert(await frame.locator('[role="menu"]').count() === 0, 'a long press opens no column menu');
         // A double-tap on a cell: no editor; typing changes nothing.
-        const c = await frame.locator('.ts-row[data-i="2"] .ts-c[data-c="1"]').boundingBox();
+        const c = await boxOf(frame.locator('.ts-row[data-i="2"] .ts-c[data-c="1"]'));
         const cx = Math.round(c.x + 20), cy = Math.round(c.y + c.height / 2);
         const was = await doc.evaluate(() => document.querySelectorAll('table[data-tdoc-sheet] tbody tr')[2].children[1].textContent);
         await p.touchscreen.tap(cx, cy);
