@@ -668,7 +668,8 @@ async function startServer(worker, env) {
           await p.locator('.mda-pfilter-btn').click();
           const planning = p.locator(`.mda-folder[data-folder-id="${FOLDER}"]`);
           assert.equal(await planning.locator('.mda-pmenu-n').textContent(), '2');
-          assert.equal(await p.getByRole('menuitem', { name: 'New folder' }).count(), 1);
+          // No New folder on a phone: it views and comments only (shell/src/phone.js).
+          assert.equal(await p.getByRole('menuitem', { name: 'New folder' }).count(), 0);
           await shot(p, `a-phone-${width}-filter-menu`);
           await planning.click();
           assert.deepEqual(await shownSlugs(p), ['ideas', 'q4-plan']);

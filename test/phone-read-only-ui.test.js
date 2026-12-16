@@ -5,7 +5,8 @@
 // Save; the page is never contenteditable, not even when the frame is told
 // to edit or the address asks for ?edit=1; typing and pasting change
 // nothing and publish nothing; the deck shows no slide bar; comments still
-// work. A 600px desktop window with a mouse still edits.
+// work. A 600px desktop window with a mouse still edits. A touch tablet
+// shrunk into a phone mid-edit shows the published text and keeps the draft.
 // Run with: node test/phone-read-only-ui.test.js
 
 const fs = require('fs');
@@ -22,6 +23,7 @@ async function test(name, operation) {
   try { await operation(); console.log(`  ✓ ${name}`); pass++; } catch (error) { console.log(`  ✗ ${name}\n    ${error.stack || error}`); fail++; }
 }
 function assert(condition, message) { if (!condition) throw new Error(message); }
+assert.equal = (actual, expected, message) => assert(actual === expected, `${message}: ${JSON.stringify(actual)} (want ${JSON.stringify(expected)})`);
 
 function waitForServer(port, timeout = 8_000) {
   const deadline = Date.now() + timeout;
@@ -93,10 +95,12 @@ function watchEditable() {
   // The page as the published doc's owner sees it: the local server calls
   // itself "local", so the boot is patched to "published" (as
   // modeless-edit-ui does), with the owner's history.
-  async function newContext({ phone, modeless = false }) {
-    const context = await browser.newContext(phone
-      ? { ...devices['iPhone 13'], viewport: { width: 390, height: 844 } }
-      : { viewport: { width: 600, height: 800 } });
+  async function newContext({ phone, tablet = false, modeless = false }) {
+    const context = await browser.newContext(tablet
+      ? { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }
+      : phone
+        ? { ...devices['iPhone 13'], viewport: { width: 390, height: 844 } }
+        : { viewport: { width: 600, height: 800 } });
     await context.addInitScript((m) => { window.__TDOC_FLAGS__ = { modelessEdit: m }; }, modeless);
     await context.addInitScript(watchEditable);
     await context.route(/\/d\/(notes|deck)(\/v\/\d+)?(\?.*)?$/, async (route) => {
@@ -151,7 +155,8 @@ function watchEditable() {
         const { page, frame } = await openDoc(context, 'notes');
         assert(await page.locator('.tdoc-document-app').getAttribute('data-mode') === 'comment', 'opens in Comment');
         await openMenu(page);
-        for (const action of ['mode-edit', 'rename', 'markdown', 'convert-to-sheet']) {
+        // Duplicate makes a new doc, which a phone does not.
+        for (const action of ['mode-edit', 'rename', 'markdown', 'convert-to-sheet', 'duplicate']) {
           assert(await page.locator(`[data-action="${action}"]`).count() === 0, `no ${action} in ⋯`);
         }
         for (const action of ['mode-read', 'mode-comment', 'history', 'share']) {
@@ -252,6 +257,48 @@ function watchEditable() {
       await context.close();
     });
 
+    // A touch tablet edits; shrunk into a phone mid-edit (iPad Split View, a
+    // foldable) it drops to Comment with no save-or-discard question. The
+    // page goes back to the published text, so comments anchor to it; the
+    // draft stays in this browser and comes back with Edit once the window
+    // grows again.
+    await test('a touch tablet mid-edit shrunk to a phone: the page shows the published text; grown back, Edit brings the draft back', async () => {
+      reset();
+      const context = await newContext({ phone: false, tablet: true });
+      const { page, frame } = await openDoc(context, 'notes');
+      const mode = () => page.locator('.tdoc-document-app').getAttribute('data-mode');
+      const intro = () => frame.evaluate(() => document.querySelector('#intro').textContent);
+      await openMenu(page);
+      await page.locator('[data-action="mode-edit"]').click();
+      await frame.waitForFunction(() => !!document.querySelector('[contenteditable="true"]'));
+      await frame.click('#intro');
+      await frame.evaluate(() => { const el = document.querySelector('#intro'); const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(r); });
+      await page.keyboard.type(' Draft.');
+      await frame.waitForFunction(() => document.querySelector('#intro').textContent.includes('Draft.'));
+      await page.waitForTimeout(600); // the draft reaches this browser's store
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForFunction(() => document.querySelector('.tdoc-document-app').getAttribute('data-mode') === 'comment');
+      await frame.waitForFunction(() => !document.querySelector('#intro').textContent.includes('Draft.'));
+      assert.equal(await intro(), 'We ship the new reader on Monday.', 'the published text');
+      assert(await interaction(frame) !== 'edit', 'the page left Edit');
+      assert(!(await frame.evaluate(() => !!document.querySelector('[contenteditable="true"]'))), 'nothing editable');
+      const prompts = await page.evaluate(() => Array.from(document.querySelectorAll('button')).filter((b) => b.getClientRects().length && /^(Save|Publish|Discard)/.test(b.textContent.trim())).length);
+      assert.equal(prompts, 0, 'no Save / Discard on the phone');
+      assert.equal(versions('notes'), 1, 'nothing was saved');
+
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await page.waitForTimeout(400);
+      assert.equal(await mode(), 'comment', 'still Comment until Edit is chosen');
+      await openMenu(page);
+      await page.locator('[data-action="mode-edit"]').click();
+      await frame.waitForFunction(() => document.querySelector('#intro').textContent.includes('Draft.'));
+      assert.equal(await intro(), 'We ship the new reader on Monday. Draft.', 'the draft is back');
+      assert.equal(versions('notes'), 1, 'still nothing saved');
+      assert(!page.errors.length, page.errors.join('; '));
+      await context.close();
+    });
+
     // Not a phone: a narrow desktop window with a mouse edits as before.
     await test('a 600px desktop window with a mouse: Edit from ⋯ makes the page editable and typing changes it; the title renames', async () => {
       reset();
@@ -259,6 +306,7 @@ function watchEditable() {
       const { page, frame } = await openDoc(context, 'notes');
       assert(await page.evaluate(() => document.querySelector('.tdoc-bar .doc-title').tagName) === 'BUTTON', 'the title renames');
       await openMenu(page);
+      assert(await page.locator('[data-action="duplicate"]').count() === 1, 'Duplicate in ⋯');
       await page.locator('[data-action="mode-edit"]').click();
       await frame.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
       await frame.waitForFunction(() => !!document.querySelector('[contenteditable="true"]'));

@@ -566,7 +566,9 @@ export function DocumentOverflowActions({
           <Copy size={15} /> Copy as Markdown
         </AppMenuItem>
       </AppSubmenu>
-      {config.mode === 'published' ? (
+      {/* Not on a phone: the copy is a new doc, and a phone views and
+          comments only (shell/src/phone.js). */}
+      {config.mode === 'published' && !config.phone ? (
         <AppMenuItem className="tdoc-action-menu-item" data-action="duplicate" onClick={onDuplicate}>
           <CopyPlus size={15} /> Duplicate
         </AppMenuItem>

@@ -238,6 +238,8 @@
       var snapshot = figure.querySelector('[data-tdoc-diagram-snapshot]');
       if (!snapshot) return;
       if (interactionMode !== 'edit') setInteractionMode('edit');
+      // A phone never edits: setInteractionMode turned Edit into Comment.
+      if (interactionMode !== 'edit') return false;
       svg.style.maxWidth = '100%';
       svg.style.height = 'auto';
       snapshot.replaceChildren(document.importNode(svg, true));

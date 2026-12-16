@@ -1217,7 +1217,7 @@ export function DocsHub({ boot }) {
     if (view === 'recent') return `No ${what}${where} opened lately. Docs you open in ${team ? team.name : 'My docs'} show up here.`;
     if (view === 'starred') return `No starred ${what}${where}. Star docs in ${team ? team.name : 'My docs'} to find them here.`;
     if (activeFolder && !kind) return `${spaceFolderById.get(activeFolder)?.name || 'This folder'} is empty. Drag a doc onto the folder to move it here.`;
-    if (team && !kind) return `No docs in ${team.name} yet. Create one, or move one here from My docs.`;
+    if (team && !kind) return phone ? `No docs in ${team.name} yet. Move one here from My docs.` : `No docs in ${team.name} yet. Create one, or move one here from My docs.`;
     return `No ${what}${where} yet.`;
   };
   const newMenuA = phone ? null : (
@@ -1414,7 +1414,8 @@ export function DocsHub({ boot }) {
   // then one row per doc: type, title, one meta line, unread, ⋯.
   const phoneFolders = folderTree(spaceFolderList);
   const phoneViewLabel = ({ docs: 'All docs', recent: 'Recent', starred: 'Starred', needs: 'Needs you', comments: 'Comments', sites: 'Sites', trash: 'Trash', settings: team ? 'Team settings' : 'Settings' })[view] || 'All docs';
-  const newFolderA = team || capabilities.folders ? () => setModal({ type: team ? 'new-team-folder' : 'new-folder', top: true }) : null;
+  // Not on a phone either: it views and comments only (shell/src/phone.js).
+  const newFolderA = !phone && (team || capabilities.folders) ? () => setModal({ type: team ? 'new-team-folder' : 'new-folder', top: true }) : null;
   const activeFolderItem = activeFolder ? spaceFolderById.get(activeFolder) : null;
   const activeFolderMenu = activeFolderItem ? (team ? teamFolderMenu : folderMenu)(activeFolderItem) : [];
   const phoneMainA = !phoneA ? null : !team && view === 'settings' ? settingsPageA : (
@@ -1698,7 +1699,7 @@ export function DocsHub({ boot }) {
                   menuFor={teamDocMenu}
                   inFolder={!!teamFolder || shownTeamFolders.length > 0}
                   layout={layout}
-                  empty={teamSearching ? titleEmpty(true) : undefined}
+                  empty={teamSearching ? titleEmpty(true) : phone && !teamFolder && !shownTeamFolders.length ? `No docs in ${team.name} yet. Move one here from My docs.` : undefined}
                   pathForDoc={teamSearching ? teamPathForDoc : null}
                 />
                 <TextSearchResults
