@@ -530,6 +530,34 @@ function waitForServer(port, timeout = 8000) {
         await p.locator('.tdoc-popup textarea').first().waitFor({ timeout: 5000 });
         await p.keyboard.press('Escape');
         await p.locator('.tdoc-popup textarea').first().waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+        // The column's chevron (unseen while reading, still pressable) and
+        // the corner's view menu: wrap, alignment and freeze are this
+        // person's own view on a phone, as a reader's are; nothing is
+        // written into the doc, and there is nothing to Save.
+        const tableHtml = () => doc.evaluate(() => document.querySelector('table[data-tdoc-sheet]').outerHTML);
+        const html0 = await tableHtml();
+        const pick = async (open, name) => {
+          await open();
+          await frame.locator('.ts-pop').waitFor({ timeout: 3000 });
+          await frame.locator('.ts-pop .ts-mi').filter({ hasText: name }).first().tap();
+          await frame.locator('.ts-pop').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+          await p.waitForTimeout(300);
+        };
+        const chevron = async () => { await frame.locator('.ts-h[data-c="1"] [data-act="menu"]').scrollIntoViewIfNeeded(); await frame.locator('.ts-h[data-c="1"] [data-act="menu"]').tap({ force: true }); };
+        await pick(chevron, /^Wrap text$/);
+        await pick(chevron, /^Center$/);
+        await pick(() => frame.locator('.ts-cmenu').tap({ force: true }), /^2 rows$/);
+        const view = await doc.evaluate(() => ({ wrap: !!document.querySelector('.ts-row .ts-c[data-c="1"].is-wrap'), frozen: window.__tdocSheets.structure().frozenRows }));
+        assert(view.wrap && view.frozen === 2, `the view changed for this person: ${JSON.stringify(view)}`);
+        await p.waitForTimeout(1800); // past the widths' save delay
+        assert(await tableHtml() === html0, 'the doc\'s table is unchanged');
+        assert(!fs.existsSync(path.join(root, 'titles', 'v2')), 'no version was published');
+        // Modeless: no Save at all. Edit chosen from ⋯ keeps the shell's bar
+        // (plain docs on a phone are another change), with nothing to save.
+        const saveBtn = await p.evaluate(() => Array.from(document.querySelectorAll('button')).filter((b) => b.getClientRects().length && !b.disabled && /^Save$/.test(b.textContent.trim())).length);
+        assert(saveBtn === 0, 'no Save button to press');
+        const draft = await doc.evaluate(() => ({ align: document.querySelector('.ts-row .ts-c[data-c="1"]').style.textAlign || getComputedStyle(document.querySelector('.ts-row .ts-c[data-c="1"]')).textAlign }));
+        assert(/center/.test(draft.align), `centred for this person: ${JSON.stringify(draft)}`);
         // A header tap still sorts.
         await frame.locator('.ts-h[data-c="1"] .ts-hname').tap();
         await doc.waitForFunction(() => window.__tdocSheets.tabs()[0].query.sort.length === 1, null, { timeout: 3000 });
@@ -580,6 +608,25 @@ function waitForServer(port, timeout = 8000) {
         assert(after.gridTop === before.gridTop && after.headTop === before.headTop, `the grid and its header row stay put: ${JSON.stringify([before, after])}`);
         await shot(p, 'sheet-doc-phone-fixed');
         await cdp.detach();
+        await ctx.close();
+      });
+
+      // A narrow desktop window (600px, a mouse: not a phone) still edits:
+      // a phone is a touch screen with no hover, not a width.
+      if (!mobile) await test('a 600px desktop window with a mouse still edits a cell', async () => {
+        const ctx = await browser.newContext({ viewport: { width: 600, height: 800 } });
+        await ctx.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { modelessEdit: true }); });
+        await ctx.route(/\/d\/titles(\?.*)?$/, async (route) => {
+          const response = await route.fetch();
+          const body = (await response.text()).replace(/window\.__TDOC_SHELL__ = (.*?);<\/script>/, (_, json) => `window.__TDOC_SHELL__ = ${JSON.stringify({ ...JSON.parse(json), mode: 'published' })};</script>`);
+          await route.fulfill({ response, body });
+        });
+        const p = await ctx.newPage();
+        const { frame, doc } = await open(p, '/d/titles');
+        assert(!(await doc.evaluate(() => matchMedia('(pointer:coarse)').matches)), 'a fine pointer');
+        await frame.locator('.ts-row[data-i="3"] .ts-c[data-c="1"]').dblclick();
+        await frame.locator('.ts-editor').waitFor({ timeout: 4000 });
+        await p.keyboard.press('Escape');
         await ctx.close();
       });
 

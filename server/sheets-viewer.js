@@ -57,7 +57,13 @@
   // (server/block-lint.js warns about it): compact, at most EMBED_ROWS tall.
   var COMPACT_ROWS = 20, EMBED_ROWS = 15;
   // [structure] the row-number column grows by the row outline's gutter.
-  function phone() { return !!(NARROW && NARROW.matches); }
+  // A phone: a touch screen with no hover, small one way or the other (a
+  // phone held sideways is one; a tablet, or a narrow desktop window with a
+  // mouse, is not). A phone views and comments only (canEdit, mayEditDoc).
+  // The CSS uses the same query (PHONE_MQ).
+  var PHONE_MQ = '(hover:none) and (pointer:coarse) and (max-width:640px),(hover:none) and (pointer:coarse) and (max-height:640px)';
+  var PHONE = window.matchMedia ? window.matchMedia(PHONE_MQ) : null;
+  function phone() { return !!(PHONE && PHONE.matches); }
   function numW() { return (NARROW && NARROW.matches ? 36 : 48) + (S ? S.gutterW() : 0); }
   var hooks = window.__tdocElementHooks = window.__tdocElementHooks || {};
 
@@ -286,7 +292,7 @@
     // in use (is-finding) or there is a view to see (has-view: a query, a
     // filter, rows left out). A strip of tabs stays when there
     // are several (with no +: a phone does not edit).
-    '@media (max-width:640px){.tdoc-sheet.is-page:not(.is-finding):not(.has-view) .ts-bar{display:none!important}.tdoc-sheet.is-page{padding-top:6px}}',
+    '@media ' + PHONE_MQ + '{.tdoc-sheet.is-page:not(.is-finding):not(.has-view) .ts-bar{display:none!important}.tdoc-sheet.is-page{padding-top:6px}}',
     '}',
     // A gutter on the right for the page's comment pins, as in full screen.
     '@media screen and (min-width:900px){.tdoc-sheet.is-page{padding-right:56px}}',
@@ -371,7 +377,7 @@
     // row grips, which would take the finger that meant to scroll. A header
     // tap sorts and a column's menu holds a reader's tools (sort, filter,
     // hide: the reader's own view); a tap on a cell comments on it.
-    '@media (max-width:640px){.tdoc-sheet .ts-fbar,.tdoc-sheet .ts-tab-add,.tdoc-sheet .ts-bar>.ts-note,.tdoc-sheet .ts-add-row,.tdoc-sheet [data-act="addcol"],.tdoc-sheet .ts-rresize,.tdoc-sheet .ts-resize{display:none!important}}',
+    '@media ' + PHONE_MQ + '{.tdoc-sheet .ts-fbar,.tdoc-sheet .ts-tab-add,.tdoc-sheet .ts-bar>.ts-note,.tdoc-sheet .ts-add-row,.tdoc-sheet [data-act="addcol"],.tdoc-sheet .ts-rresize,.tdoc-sheet .ts-resize{display:none!important}}',
     // ...and its rows read as a table that fits the column: text wraps and
     // rows grow, columns share the width, at most about 15 rows tall. On a
     // phone, more than three columns read as one card per row. Full screen
@@ -524,7 +530,11 @@
   // such as "constructor" is only ever a key.
   function emptyLocal() { return { w: Object.create(null), h: Object.create(null), wrap: Object.create(null), align: Object.create(null) }; }
   function colKey(tab, c) { return tab.data.columns[c].key || '#' + c; }
-  function useLocal() { return !config.canEditDoc; }
+  // Who writes layout (widths, wrap, alignment, heights, freeze) into the
+  // doc: an editor, not on a phone. A phone's editor keeps them as a
+  // reader does, as their own view, never in the doc.
+  function mayEditDoc() { return config.canEditDoc && !phone(); }
+  function useLocal() { return !mayEditDoc(); }
   function readLayout(tab) {
     var loc = useLocal() ? tab.local : emptyLocal();
     tab.widths = tab.data.columns.map(function (col, c) {
@@ -684,7 +694,7 @@
   var S = SheetStructure({
     Q: Q, HEAD_H: HEAD_H,
     get book() { return book; }, get sel() { return sel; },
-    get config() { return config; }, get undoStack() { return undoStack; }, get expand() { return expand; },
+    get config() { return config; }, mayEditDoc: function () { return mayEditDoc(); }, get undoStack() { return undoStack; }, get expand() { return expand; },
     ui: ui, h: h, provider: provider, esc: esc, mode: mode, canEdit: canEdit, cur: cur, numW: numW,
     openMenu: openMenu, toast: toast, post: post, record: record, undo: undo, afterChange: afterChange, runTab: runTab,
     renderAll: renderAll, renderBar: renderBar, layout: layout, renderHead: renderHead, renderBody: renderBody, rowsHtml: rowsHtml,
@@ -822,7 +832,7 @@
   var modeless = document.documentElement.hasAttribute('data-tdoc-modeless');
   function commenting() { return mode() === 'comment' || ((modeless || phone()) && mode() === 'edit'); }
   // The column grip: for whoever may edit the doc, in every mode; not on a phone.
-  function canResize() { return config.canEditDoc && !phone(); }
+  function canResize() { return mayEditDoc(); }
   // Reading (CSS .is-reading): a sheet doc's page or full screen, before
   // the person picks a cell or opens the editor, and not in Edit mode chosen
   // from the menu (modeless editing is always "edit": it waits for a cell).
@@ -1946,7 +1956,7 @@
   // the editor's baseline is the page before it and Save is offered).
   var pendingLayout = null;
   function setLayout(tab, change) {
-    if (!config.canEditDoc) {
+    if (!mayEditDoc()) {
       var loc = tab.local;
       Object.keys(change.cols || {}).forEach(function (c) {
         var k = colKey(tab, Number(c)), v = change.cols[c];
@@ -3058,7 +3068,7 @@
     function dropHold() { if (hold) { clearTimeout(hold.timer); hold = null; } }
     ui.head.addEventListener('pointerdown', function (e) {
       dropHold(); held = false;
-      if (e.pointerType !== 'touch' || !e.isPrimary || !config.canEditDoc || phone()) return;
+      if (e.pointerType !== 'touch' || !e.isPrimary || !mayEditDoc()) return;
       var h = e.target.closest('.ts-h');
       if (!h || e.target.closest('.ts-resize')) return;
       var c = Number(h.getAttribute('data-c'));
@@ -3656,16 +3666,17 @@
     renderAll();
   }
   var resizeTimer = null;
-  var lastNarrow = !!(NARROW && NARROW.matches);
+  var lastNarrow = !!(NARROW && NARROW.matches), lastPhone = phone();
   window.addEventListener('resize', function () {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function () {
       if (!book) return;
       // A phone turned sideways (or back): the page's first-column wrap
-      // follows the width it now has.
-      var narrow = !!(NARROW && NARROW.matches);
-      if (expand.page && narrow !== lastNarrow) book.tabs.forEach(readLayout);
-      lastNarrow = narrow;
+      // follows the width it now has. In or out of phone (mayEditDoc): whose
+      // layout shows, the doc's or the reader's own, is read again.
+      var narrow = !!(NARROW && NARROW.matches), ph = phone();
+      if ((expand.page && narrow !== lastNarrow) || ph !== lastPhone) book.tabs.forEach(readLayout);
+      lastNarrow = narrow; lastPhone = ph;
       runTab(cur()); layout(); renderHead(); renderBody(true);
     }, 60);
   });

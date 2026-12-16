@@ -298,9 +298,10 @@ button.tdoc-pin {
 @media (max-width: 480px) {
   .tdoc-phone-overflow-only { display: flex !important; }
 }
-/* A sheet doc's search, at the width where the sheet's page hides its own
-   search row (server/sheets-viewer.js, max-width 640px). */
-@media (max-width: 640px) {
+/* A sheet doc's search, on a phone, where the sheet's page hides its own
+   search row: the same query as server/sheets-viewer.js's PHONE_MQ (a touch
+   screen with no hover, small one way or the other). */
+@media (hover: none) and (pointer: coarse) and (max-width: 640px), (hover: none) and (pointer: coarse) and (max-height: 640px) {
   .tdoc-sheet-phone-only { display: flex !important; }
   .ui-menu-sep.tdoc-sheet-phone-only { display: block !important; }
 }
