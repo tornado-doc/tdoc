@@ -98,7 +98,8 @@ import { useCommentArea, useCommentListPrefs } from './comments/core/comment-are
 import { DEFAULT_FILTER, filterName, groupBy, matchesFilter, sortThreads } from './comments/core/comment-query.js';
 import { useCommentFeed } from './comments/core/use-comment-feed.js';
 import { useNarrowViewport } from './comments/core/narrow.js';
-import { phoneReadOnly, usePhone } from './phone.js';
+import { phoneReadOnly } from './phone.js';
+import { usePhone } from './hooks/use-phone.js';
 import { useSheetView } from './document/sheet-view.js';
 import { createExportHtmlRequest } from './document/export-html.js';
 // The download converters load on the first Download (doc-download.js).
