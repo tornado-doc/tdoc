@@ -183,7 +183,7 @@ async function startServer(worker, env) {
     // In the real shell, from the server's list: the agent's rewrite sent
     // three times, a small edit inside it, one elsewhere.
     for (const phone of [false, true]) {
-      await t(`shell ${phone ? 390 : 1280}: the review shows each once; Reject takes the copies too; the held-back one then shows; Accept publishes`, async () => {
+      await t(`shell ${phone ? 390 : 1280}: the review shows each once; Reject takes the copies too; the held-back one then shows; Accept publishes${phone ? ' (not on a phone)' : ''}`, async () => {
         const slug = await newDoc();
         const small = await propose(slug, '容器不重启', '容器照常运行');
         await propose(slug, '真实答案', '正确答案');
@@ -216,6 +216,13 @@ async function startServer(worker, env) {
         assert.deepEqual(m.nested, []);
         assert.equal(Object.keys(m.byId).length, 2);
         await shot(v.page, `shell-${phone ? 390 : 1280}-after-reject.png`);
+        // A phone sees suggestions and may Reject them, never Accept
+        // (publish): it views and comments only (shell/src/phone.js).
+        if (phone) {
+          assert.equal(await bar.getByRole('button', { name: 'Accept', exact: true }).count(), 0, 'Accept on a phone');
+          await v.ctx.close();
+          return;
+        }
         // Accept the small one: a new version with its words, the other still pending.
         // The bar went on to the next one it could show (elsewhere); the
         // small edit now shows above it: step back to it, once the bar counts both.

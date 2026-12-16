@@ -7,8 +7,9 @@ import { AppButton } from '../ui/button.jsx';
 // component on both widths: a floating bar at the bottom of the reading
 // column on a desktop, a bottom sheet on a phone (chrome.css). Why not the
 // demo bar (DemoRewriteBar): that one is the homepage's scripted call to
-// action, with no review controls.
-export function SuggestReviewBar({ suggestions, narrow = false }) {
+// action, with no review controls. readOnly (a phone, shell/src/phone.js):
+// no Accept, which publishes; the suggestion waits for a computer.
+export function SuggestReviewBar({ suggestions, narrow = false, readOnly = false }) {
   const { ordered, active, busy, deciding, elsewhere } = suggestions;
   const ref = useRef(null);
   const showing = Boolean(ordered.length || busy || elsewhere);
@@ -50,9 +51,9 @@ export function SuggestReviewBar({ suggestions, narrow = false }) {
           <AppButton variant="icon" size="s" aria-label="Next suggestion" title="Next" onClick={suggestions.next}><ChevronDown size={16} /></AppButton>
         </> : null}
         {ordered.length > 1 ? <AppButton variant="quiet" size="s" disabled={deciding} onClick={suggestions.rejectAll}>Reject all</AppButton> : null}
-        {ordered.length > 1 ? <AppButton variant="secondary" size="s" disabled={deciding} onClick={suggestions.acceptAll}>Accept all</AppButton> : null}
+        {ordered.length > 1 && !readOnly ? <AppButton variant="secondary" size="s" disabled={deciding} onClick={suggestions.acceptAll}>Accept all</AppButton> : null}
         <AppButton variant="secondary" size="s" disabled={deciding || !active} title="Reject (Esc)" onClick={() => suggestions.reject()}>Reject</AppButton>
-        <AppButton variant="primary" size="s" data-suggest-accept="" disabled={deciding || !active} title="Accept (⌘↵)" onClick={() => suggestions.accept()}>{deciding ? 'Publishing…' : 'Accept'}</AppButton>
+        {readOnly ? null : <AppButton variant="primary" size="s" data-suggest-accept="" disabled={deciding || !active} title="Accept (⌘↵)" onClick={() => suggestions.accept()}>{deciding ? 'Publishing…' : 'Accept'}</AppButton>}
       </span>
     </>}
   </div>;

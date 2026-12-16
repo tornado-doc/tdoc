@@ -64,7 +64,8 @@ t('the title is a control only for whoever owns the document', () => {
   assert(toolbar.includes('function DocumentTitle('), 'the editable title component is missing');
   assert(/if \(!canRename\) return <span className="doc-title">/.test(toolbar),
     'a reader must get plain text, not a disabled control');
-  assert(/canRename=\{Boolean\(config\.isOwner\)\}/.test(toolbar), 'renaming is the owner\'s');
+  // The owner's, and not from a phone, where nobody edits (shell/src/phone.js).
+  assert(/const canRename = Boolean\(config\.isOwner\) && !config\.phone;/.test(toolbar) && /canRename=\{canRename\}/.test(toolbar), 'renaming is the owner\'s, not on a phone');
 });
 
 t('Enter commits, Escape abandons, empty restores', () => {

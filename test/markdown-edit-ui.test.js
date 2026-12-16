@@ -93,10 +93,12 @@ const SHEET = `<!doctype html>
   });
   const base = `http://127.0.0.1:${port}`;
   let browser;
-  async function newContext({ flag = true, modeless = false, idleMs = 120_000, mobile = false, storage = null } = {}) {
+  // narrow: a phone-wide desktop window with a mouse. A phone itself views
+  // and comments only (shell/src/phone.js): no Edit, so no switch there.
+  async function newContext({ flag = true, modeless = false, idleMs = 120_000, mobile = false, narrow = false, storage = null } = {}) {
     const context = await browser.newContext(mobile
       ? { ...devices['iPhone 13'], viewport: { width: 390, height: 844 } }
-      : { viewport: { width: 1280, height: 800 } });
+      : { viewport: narrow ? { width: 390, height: 844 } : { width: 1280, height: 800 } });
     await context.addInitScript(([flagOn, modelessOn, idle, stored]) => {
       window.__TDOC_FLAGS__ = { markdownEditMode: flagOn, modelessEdit: modelessOn };
       window.__TDOC_MODELESS_IDLE_MS = idle;
@@ -419,9 +421,24 @@ const SHEET = `<!doctype html>
       await context.close();
     });
 
-    await test('phone: the switch and the source view fit the screen', async () => {
+    await test('phone: no Edit, so no Markdown switch (modeless or not)', async () => {
+      for (const modeless of [false, true]) {
+        reset('notes');
+        const context = await newContext({ mobile: true, modeless });
+        const { page } = await openDoc(context, 'notes');
+        await page.locator('.tdoc-bar #tdoc-more-btn').click();
+        await page.locator('[data-action="mode-comment"], [data-action="history"]').first().waitFor();
+        assert(await page.locator('[data-action="mode-edit"]').count() === 0, 'Edit on a phone');
+        assert(await page.locator('[data-action="markdown"]').count() === 0, 'the Markdown row on a phone');
+        await page.keyboard.press('Escape');
+        assert(await mdSwitch(page).count() === 0, 'the Markdown switch on a phone');
+        await context.close();
+      }
+    });
+
+    await test('a phone-wide window with a mouse: the switch and the source view fit the screen', async () => {
       reset('notes');
-      const context = await newContext({ mobile: true });
+      const context = await newContext({ narrow: true });
       const { page } = await openDoc(context, 'notes');
       await chooseMode(page, 'Edit');
       await shot(page, 'phone-rich');

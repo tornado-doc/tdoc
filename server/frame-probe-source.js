@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { sheetsViewerVersion } = require('./sheets-source');
 const { sheetEmbedLoaderSource } = require('./sheet-embed-source');
+const { moduleObject } = require('./sheets-source');
 
 // The injected frame script is markdown input rules + the probe, one nonce.
 // Local serve, the worker bundle, and test harnesses all have to agree.
@@ -29,6 +30,10 @@ module.exports = function frameProbeSource() {
     + '\n'
     // Sheet embeds: fetches the embed viewer only when the page has one.
     + sheetEmbedLoaderSource()
+    + '\n'
+    // What a phone is (shared/phone.mjs, as window.TdocPhone): the probe
+    // never edits there, whatever the shell asks.
+    + moduleObject('TdocPhone', 'shared/phone.mjs')
     + '\n'
     + fs.readFileSync(path.join(__dirname, 'table-layout.js'), 'utf8')
     + '\n'

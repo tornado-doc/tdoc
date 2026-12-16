@@ -51,6 +51,7 @@ const OFFLINE = [
   'version-history.test.js', // history rows: same writer within 30 min grouped, paged, what changed cached, access, Restore
   'excalidraw.test.js',       // optional diagram source, round-trip export and write permission
   'tdoc-ai-mark.test.js',      // tdoc AI's face: tdoc_logo.svg's strokes + the Ask AI star on an accent badge; tdoc AI and unnamed agents wear it
+  'phone-read-only.test.js',  // a phone views and comments only: one query (shared/phone.mjs) for the shell, the frame and the sheets viewer, ui.css the same; no editing permission in the shell's config there; the frame never edits there
   'agent-md.test.js',          // AGENTS.md one-line SoT rule; no ARCHITECTURE.md
   'perf-budget.test.js',       // timing budgets: complexity guards fail everywhere, scaled (never tightened) by the runner; perf budgets fail only where enforced (CI perf job)
   'no-async-wait-for-function.test.js', // browser tests never waitForFunction(async ...): Playwright does not await the predicate's value
@@ -257,6 +258,7 @@ const OFFLINE = [
 const BROWSER = [
   'diagram-controls-ui.test.js', // authored map SVG sizing cannot stretch provider controls
   'reply-activity-ui.test.js', // v2 receives v3 reply status without navigation or pulsing
+  'phone-read-only-ui.test.js', // a phone views and comments only, the owner too: prose (classic + modeless) and a deck: no Edit, rename, toolbar or Save; never contenteditable (?edit=1, a forced Edit, tap/type/paste refused, no slide bar, nothing published); comments still post; a 600px mouse window still edits
   'modeless-edit-ui.test.js', // modelessEdit: type with no Edit mode, autosave -> version in place, bubble + "/" menu, table cells, commenter unchanged, two-editor conflict notice, newer version swapped in without reload (marked, reduced motion), phone, flag off unchanged
   'sheet-modeless-edit-ui.test.js', // modelessEdit on sheets: an editor edits a cell with no mode switch or Save (click/type/Enter/Tab/double-click), autosave -> version, kept after reload; structure menus; comments via the pill / cell menu / a commented cell; a comment on a just-inserted row publishes the draft first and lands on that row (v2) after reload; pill hidden while typing and back on Esc; conflict toast says to resolve first; a newer version shows the strip without a hidden load; a #sheet= search view kept while editing; commenter unchanged; flag off unchanged; phone
   'version-diff-ui.test.js', // real version frames, table alignment and mobile diff

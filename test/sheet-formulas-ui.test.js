@@ -10,7 +10,7 @@
 //   - a renamed tab is renamed in formulas; a cycle shows #CYCLE!
 //   - a hostile sheet (heavy formulas) opens and stays usable: #BUSY!
 //   - 10,000 formulas open in budget
-//   - a phone: Read and Edit with the formula bar
+//   - a phone: Read and Comment (no Edit: a phone does not edit), no formula bar
 // Screenshots for the PR: TDOC_TEST_SCREENSHOTS=<dir>.
 const fs = require('fs');
 const http = require('http');
@@ -18,7 +18,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { requirePlaywrightOrSkip, reservePort } = require('./helpers/fixture-server');
-const { chooseMode } = require('./helpers/doc-mode');
+const { chooseMode, phoneHasNoEdit } = require('./helpers/doc-mode');
 const { chromium } = requirePlaywrightOrSkip('sheet-formulas-ui.test.js');
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const SHOTS = process.env.TDOC_TEST_SCREENSHOTS || '';
@@ -319,7 +319,7 @@ async function shot(page, name) {
 
     // A phone views and comments only, in Edit too (Julie, 2026-12-15): it
     // shows the computed values and no formula bar or editor.
-    await test('a phone: Read and Edit show values; no formula bar', async () => {
+    await test('a phone: Read and Comment show values (no Edit); no formula bar', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -329,8 +329,8 @@ async function shot(page, name) {
       await frameMode(frame, 'read');
       assert(await shown(frame, 0, 3, 3) === '65.5', 'computed');
       await shot(p, 'formulas-read-phone');
-      await chooseMode(p, 'Edit');
-      await frameMode(frame, 'edit');
+      await phoneHasNoEdit(p);
+      await frameMode(frame, 'comment');
       await p.waitForTimeout(300);
       await p.keyboard.press('Escape').catch(() => {});
       await cell(3, 3, p).tap();

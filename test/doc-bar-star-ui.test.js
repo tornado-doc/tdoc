@@ -196,7 +196,8 @@ async function startServer(worker, env) {
     // title's menu in B). Nothing in the bar overlaps, at 390px (iPhone 13).
     const barItems = (page) => page.evaluate(() => {
       const shown = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
-      const items = [...document.querySelectorAll('.tdoc-bar a, .tdoc-bar button')].filter(shown)
+      // The title is plain text on a phone, where nobody renames (shell/src/phone.js).
+      const items = [...document.querySelectorAll('.tdoc-bar a, .tdoc-bar button, .tdoc-bar span.doc-title')].filter(shown)
         .filter((el) => !el.parentElement.closest('.tdoc-bar a, .tdoc-bar button'))
         .map((el) => { const r = el.getBoundingClientRect(); return { id: el.id || el.className.toString().split(' ').filter((c) => c.startsWith('tdoc-') || c.startsWith('doc-')).join('.'), label: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24), l: r.left, r: r.right, t: r.top, b: r.bottom }; });
       return { items, inner: window.innerWidth, scroll: document.documentElement.scrollWidth };

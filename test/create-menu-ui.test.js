@@ -332,7 +332,9 @@ async function startServer(worker, env) {
         await page.waitForFunction(() => !new URLSearchParams(location.search).has('edit'), null, { timeout: 15000 });
         await page.waitForFunction(() => [...document.querySelectorAll('iframe')].length > 0);
         await page.frameLocator('iframe[aria-label="Document content"]').locator('body').waitFor({ timeout: 15000 });
-        await doc().waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
+        // A phone views and comments only (shell/src/phone.js): the new doc
+        // opens there to read and comment, not in Edit.
+        await doc().waitForFunction((m) => document.documentElement.getAttribute('data-tdoc-interaction-mode') === m, phone ? 'comment' : 'edit');
         await page.reload();
         await page.frameLocator('iframe[aria-label="Document content"]').locator('body').waitFor({ timeout: 15000 });
         await doc().waitForFunction(() => document.documentElement.hasAttribute('data-tdoc-interaction-mode') && document.documentElement.getAttribute('data-tdoc-interaction-mode') !== 'edit', null, { timeout: 15000 });
@@ -348,6 +350,13 @@ async function startServer(worker, env) {
         await frame.locator('[data-tdoc-slide]').first().waitFor({ timeout: 15000 });
         assert.equal(await frame.locator('section[data-tdoc-slide]').count(), 3, 'three starter slides');
         const doc = page.frames().find((f) => f.url().includes('/frame'));
+        if (phone) {
+          // A phone does not edit: the deck opens in Comment, never editable.
+          await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'comment');
+          assert.equal(await doc.evaluate(() => !!document.querySelector('[contenteditable="true"]')), false, 'editable on a phone');
+          assert.equal(await page.locator('.tdoc-editor-toolbar').count(), 0, 'an editor bar on a phone');
+          return;
+        }
         await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
         if (SHOTS && sheets) { await page.waitForTimeout(400); await page.screenshot({ path: path.join(SHOTS, `${label}-blank-deck-edit.png`) }); }
         // Retitle the cover and add a bullet: plain text edits inside a slide.
@@ -393,9 +402,9 @@ async function startServer(worker, env) {
           const frame = page.frameLocator('iframe[aria-label="Document content"]');
           await frame.locator('.tdoc-sheet').first().waitFor({ timeout: 15000 });
           const doc = page.frames().find((f) => f.url().includes('/frame'));
-          await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
-          // Ready to edit: the grid's rows and (not on a phone, which has no
-          // editing chrome: a double-tap edits) its Add row, and a full page
+          await doc.waitForFunction((m) => document.documentElement.getAttribute('data-tdoc-interaction-mode') === m, phone ? 'comment' : 'edit');
+          // Ready to edit: the grid's rows and (not on a phone, which views
+          // and comments only) its Add row, and a full page
           // sheet (no full screen or "Open the doc" chrome: it is the doc).
           await frame.locator('.tdoc-sheet .ts-row').first().waitFor();
           if (/phone/.test(tag)) assert.equal(await frame.getByRole('button', { name: 'Add row' }).isVisible(), false, 'a phone has no Add row');

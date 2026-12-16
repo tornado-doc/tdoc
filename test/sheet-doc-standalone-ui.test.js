@@ -489,14 +489,15 @@ function waitForServer(port, timeout = 8000) {
         const errs = [];
         p.on('pageerror', (error) => errs.push(error.message));
         const { frame, doc } = await open(p, '/d/titles');
-        if (!modelessEdit) {
-          // Edit mode, chosen from ⋯.
-          await p.locator('.tdoc-bar [aria-label="More actions"]').click();
-          await p.locator('[data-action="mode-edit"]').click();
-          await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit', null, { timeout: 5000 });
-          await p.keyboard.press('Escape').catch(() => {});
-        }
-        assert(await doc.evaluate(() => document.documentElement.getAttribute('data-tdoc-interaction-mode')) === 'edit', 'in Edit');
+        // No Edit to choose from ⋯ (a phone views and comments only:
+        // shell/src/phone.js), so no shell Save bar either; the page is in
+        // Comment, modeless or not.
+        await p.locator('.tdoc-bar [aria-label="More actions"]').click();
+        await p.locator('[data-action="mode-comment"]').waitFor();
+        assert(await p.locator('[data-action="mode-edit"]').count() === 0, 'no Edit in ⋯');
+        await p.keyboard.press('Escape').catch(() => {});
+        assert(await doc.evaluate(() => document.documentElement.getAttribute('data-tdoc-interaction-mode')) === 'comment', 'in Comment');
+        assert(await p.locator('.tdoc-editor-toolbar').count() === 0, 'no editing bar in the shell');
         const hidden = await doc.evaluate(() => {
           const shown = (el) => !!el && el.getClientRects().length > 0;
           return ['.ts-resize', '.ts-rresize', '.ts-fbar', '.ts-tab-add', '.ts-add-row'].filter((q) => Array.from(document.querySelectorAll('.tdoc-sheet ' + q)).some(shown));
@@ -528,9 +529,7 @@ function waitForServer(port, timeout = 8000) {
         await p.waitForTimeout(300);
         assert(await frame.locator('.ts-editor').count() === 0, 'typing opens no cell editor');
         assert(await doc.evaluate(() => document.querySelectorAll('table[data-tdoc-sheet] tbody tr')[2].children[1].textContent) === was, 'the cell is unchanged');
-        // Comments still work: modeless, the picked cell's pill; otherwise a
-        // tap on the cell (a phone's Edit comments as Comment mode does).
-        if (modelessEdit) await frame.locator('.ts-c .tdoc-comment-pill').first().tap();
+        // Comments still work: a tap on the cell, as in Comment mode.
         await p.locator('.tdoc-popup textarea').first().waitFor({ timeout: 5000 });
         await p.keyboard.press('Escape');
         await p.locator('.tdoc-popup textarea').first().waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
@@ -556,8 +555,7 @@ function waitForServer(port, timeout = 8000) {
         await p.waitForTimeout(1800); // past the widths' save delay
         assert(await tableHtml() === html0, 'the doc\'s table is unchanged');
         assert(!fs.existsSync(path.join(root, 'titles', 'v2')), 'no version was published');
-        // Modeless: no Save at all. Edit chosen from ⋯ keeps the shell's bar
-        // (plain docs on a phone are another change), with nothing to save.
+        // No Save at all, modeless or not.
         const saveBtn = await p.evaluate(() => Array.from(document.querySelectorAll('button')).filter((b) => b.getClientRects().length && !b.disabled && /^Save$/.test(b.textContent.trim())).length);
         assert(saveBtn === 0, 'no Save button to press');
         const draft = await doc.evaluate(() => ({ align: document.querySelector('.ts-row .ts-c[data-c="1"]').style.textAlign || getComputedStyle(document.querySelector('.ts-row .ts-c[data-c="1"]')).textAlign }));

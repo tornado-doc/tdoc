@@ -22,7 +22,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { requirePlaywrightOrSkip, reservePort } = require('./helpers/fixture-server');
-const { chooseMode } = require('./helpers/doc-mode');
+const { chooseMode, phoneHasNoEdit } = require('./helpers/doc-mode');
 const { chromium } = requirePlaywrightOrSkip('sheets-format-ui.test.js');
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const SHOTS = process.env.TDOC_TEST_SCREENSHOTS || '';
@@ -378,7 +378,7 @@ async function shot(page, name) {
     // ---- phone ---------------------------------------------------------------------
     // A phone has no format toolbar, in any mode (sheet-doc-standalone-ui
     // has the rest of a phone's editing chrome): formats still render.
-    await test('a phone: no format toolbar in Read or in Edit, with a cell picked; formats still render', async () => {
+    await test('a phone: no format toolbar in Read or Comment (no Edit), with a cell picked; formats still render', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -388,8 +388,8 @@ async function shot(page, name) {
       await frameMode(frame, 'read');
       assert(!(await frame.evaluate(() => !!document.querySelector('.ts-fbar:not([hidden])'))), 'no toolbar in Read');
       await shot(p, 'after-read-phone');
-      await chooseMode(p, 'Edit');
-      await frameMode(frame, 'edit');
+      await phoneHasNoEdit(p);
+      await frameMode(frame, 'comment');
       await frameLoc(p).locator(cellSel(1, 0)).tap();
       await p.waitForTimeout(400);
       const bar = await frame.evaluate(() => Array.from(document.querySelectorAll('.ts-fbar')).some((b) => b.getClientRects().length > 0));

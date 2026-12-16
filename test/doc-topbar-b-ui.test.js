@@ -8,7 +8,8 @@
 //     space switcher is in the account menu; Rename from the menu renames.
 //   - a reader: See what changed (and its "just now") in the menu, no
 //     owner rows; the same four on the right.
-//   - phone (390): the same title menu; the bar's right is Share · avatar
+//   - phone (390): the same title menu (no Rename or Edit: a phone views
+//     and comments only); the bar's right is Share · avatar
 //     (comments and Ask AI are the one entry at the bottom), no ⋯.
 //   - slides and sheets: the same title menu and the same four.
 //   - modeless editing: the Markdown switch is a row of the title menu.
@@ -224,7 +225,10 @@ const port = (server) => server.address().port;
         const rows = await openTitleMenu(p);
         assert.ok(rows.includes(name === 'owner' ? 'Version history just now' : 'See what changed just now'), JSON.stringify(rows));
         assert.ok(rows.includes('Download & copy'));
-        if (name === 'owner') for (const row of ['Rename', 'Move document…', 'Delete doc…']) assert.ok(rows.includes(row), row);
+        if (name === 'owner') for (const row of ['Move document…', 'Delete doc…']) assert.ok(rows.includes(row), row);
+        // A phone views and comments only, the owner too (shell/src/phone.js):
+        // no Rename and no Edit in the menu.
+        for (const row of ['Rename', 'Edit']) assert.ok(!rows.includes(row), `${name}: ${row} on a phone`);
         assert.ok(!rows.includes('Share'), 'Share stays in the bar');
         await shot(p, `phone-${name}-title-menu.png`);
         await closeMenu(p);
@@ -281,7 +285,8 @@ const port = (server) => server.address().port;
         const { ctx, p } = await open({ flags: { docTopbarB: false }, phone });
         assert.equal(await p.locator('.tdoc-bar[data-bar-layout]').count(), 0);
         assert.equal(await p.locator('#tdoc-title-menu-btn').count(), 0, 'no document menu on the title');
-        assert.equal(await p.locator('.tdoc-bar button.doc-title-edit').count(), 1, 'the title renames in place');
+        // The title renames in place, but not on a phone (shell/src/phone.js).
+        assert.equal(await p.locator('.tdoc-bar button.doc-title-edit').count(), phone ? 0 : 1, phone ? 'no rename on a phone' : 'the title renames in place');
         assert.ok(await p.locator('#tdoc-more-btn').isVisible(), '⋯');
         if (!phone) {
           assert.ok(await p.locator('.tdoc-bar-right #tdoc-version-toggle').isVisible(), 'Edited … on the right');

@@ -28,7 +28,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { requirePlaywrightOrSkip, reservePort } = require('./helpers/fixture-server');
-const { chooseMode, modeSelector } = require('./helpers/doc-mode');
+const { chooseMode, modeSelector, phoneHasNoEdit } = require('./helpers/doc-mode');
 const { chromium } = requirePlaywrightOrSkip('sheets-structure-ui.test.js');
 const SHOTS = process.env.TDOC_TEST_SCREENSHOTS || '';
 
@@ -497,7 +497,7 @@ async function shot(page, name) {
       assert(s.rows === 4, JSON.stringify(s));
     });
 
-    await test('a phone: cards with a summary card; taps on a toggle and the corner menu (a bottom sheet); no tab menu in Edit', async () => {
+    await test('a phone: cards with a summary card; taps on a toggle and the corner menu (a bottom sheet); no Edit, no tab menu', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -521,10 +521,10 @@ async function shot(page, name) {
         await shot(p, 'structure-view-menu-phone');
         await f.getByRole('menuitem', { name: 'Expand all' }).tap();
         await frame.waitForFunction(() => window.__tdocSheets.structure().shown === 29);
-        await chooseMode(p, 'Edit');
-        await frameMode(frame, 'edit');
-        // A phone views and comments only (Julie, 2026-12-15): in Edit, the
-        // open tab's tap opens no tab menu.
+        await phoneHasNoEdit(p);
+        await frameMode(frame, 'comment');
+        // A phone views and comments only (product decision, 2026-12-15): no Edit, and
+        // the open tab's tap opens no tab menu.
         await f.getByRole('tab', { name: 'Tasks' }).tap();
         await p.waitForTimeout(600);
         assert(await f.getByRole('menuitem', { name: 'Rename…' }).count() === 0, 'a phone opened the tab menu');

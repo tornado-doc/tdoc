@@ -100,6 +100,13 @@ export function useDocumentEditor({
     return (config.canComment || config.signInToComment) ? 'comment' : 'read';
   });
   useEffect(() => { dropEditParam(); }, []);
+  // Edit taken away while in it (a phone, which never edits: phone.js; the
+  // window turned into one): back to Comment, or Read. The draft stays in
+  // this browser's store, offered again where Edit is.
+  useEffect(() => {
+    if (mode !== 'edit' || config.canEdit) return;
+    setMode((config.canComment || config.signInToComment) ? 'comment' : 'read');
+  }, [mode, config.canEdit, config.canComment, config.signInToComment]);
   const [dirty, setDirty] = useState(false);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);

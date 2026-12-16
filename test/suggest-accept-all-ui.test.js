@@ -77,8 +77,8 @@ async function startServer(worker, env) {
   let failed = 0;
   const t = async (name, fn) => { try { await fn(); console.log(`  ✓ ${name}`); } catch (error) { failed++; console.log(`  ✗ ${name}\n    ${error.message}`); } };
   const shot = async (page, name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.waitForTimeout(300); await page.screenshot({ path: `${SHOTS}/${name}` }); } };
-  const open = async (slug, { phone = false } = {}) => {
-    const ctx = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
+  const open = async (slug, { phone = false, mouse = false } = {}) => {
+    const ctx = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, hasTouch: !mouse } : { viewport: { width: 1280, height: 800 } });
     await ctx.addInitScript(() => { window.__TDOC_FLAGS__ = { ...(window.__TDOC_FLAGS__ || {}), modelessEdit: false }; });
     await ctx.addCookies([{ name: 'tdoc_sid', value: sid, domain: '127.0.0.1', path: '/' }]);
     await ctx.route(/api\.github\.com/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"items":[]}' }));
@@ -96,7 +96,9 @@ async function startServer(worker, env) {
       await t(`four sets, KV behind, at ${phone ? 390 : 1280}: Accept all lands every edit on /v/2; no bar, no marks, nothing pending`, async () => {
         const slug = await newDoc();
         for (let i = 0; i < 4; i++) await propose(slug, [{ find: P[i], replace: P[i].replace('sentence', 'line') }]);
-        const v = await open(slug, { phone });
+        // 390 with a mouse: a phone-wide window still accepts (a phone itself
+        // does not: suggest-accept-ui.test.js).
+        const v = await open(slug, { phone, mouse: true });
         await v.frame.locator('ins').nth(3).waitFor({ timeout: 10000 });
         assert.match(await bar(v).innerText(), /1 of 4/);
         await shot(v.page, `accept-all-before-${phone ? 'phone' : 'desktop'}.png`);

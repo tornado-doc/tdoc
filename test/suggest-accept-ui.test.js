@@ -237,7 +237,15 @@ async function startServer(worker, env) {
         await offer.click();
         await v.page.waitForURL(new RegExp(`/d/${slug}/v/2$`), { timeout: 8000 });
         await v.page.frameLocator('iframe').locator('ins', { hasText: 'accepted' }).waitFor({ timeout: 10000 });
-        await bar(v).getByRole('button', { name: 'Accept', exact: true }).waitFor();
+        // A phone sees the suggestion and may Reject it, never Accept
+        // (publish): it views and comments only (shell/src/phone.js).
+        await bar(v).getByRole('button', { name: 'Reject', exact: true }).waitFor();
+        assert.equal(await bar(v).getByRole('button', { name: 'Accept', exact: true }).count(), phone ? 0 : 1, phone ? 'Accept on a phone' : 'Accept');
+        if (phone) {
+          await v.page.keyboard.press('Meta+Enter');
+          await v.page.waitForTimeout(800);
+          assert.equal(JSON.parse(env.META.map.get(`meta:${slug}`)).versions.length, 2, '⌘↵ published from a phone');
+        }
         await shot(v.page, `suggest-review-${phone ? 'phone' : 'desktop'}.png`);
         await v.ctx.close();
       });
