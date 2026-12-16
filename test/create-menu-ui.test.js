@@ -1,7 +1,8 @@
 // My docs "New": pick the type (Doc · Sheet · Slides), then the method, with
 // New folder under a rule at the bottom. Real worker routes (in-process
 // harness) behind a local HTTP server, real built shell runtime, real
-// Chromium; desktop and phone, the `sheets` flag on and off.
+// Chromium; desktop and a phone-wide mouse window, the `sheets` flag on and
+// off; a phone has no New at all (it views and comments only).
 //
 // TDOC_TEST_SCREENSHOTS=<dir> writes level 1 and each level 2 per viewport.
 const assert = require('assert/strict');
@@ -113,7 +114,9 @@ async function startServer(worker, env) {
     withEtags(env.DOCS);
     await seed(env);
     const { server, base } = await startServer(worker, env);
-    const phone = viewport.width < 600;
+    // A touch phone. "narrow" is a phone-wide window with a mouse, which
+    // still creates and edits; a phone does neither (shell/src/phone.js).
+    const phone = label === 'phone';
     const context = await browser.newContext({
       viewport,
       ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}),
@@ -164,6 +167,18 @@ async function startServer(worker, env) {
     try {
       await page.goto(`${base}/me`);
       await page.locator('.doc-row[data-slug="q4-roadmap"]').waitFor();
+
+      if (phone) {
+        await t(`${tag}: no New on a phone (it views and comments only): no Blank doc, sheet or deck, no import`, async () => {
+          await page.waitForTimeout(300);
+          assert.equal(await newButton.count(), 0, 'a New button on a phone');
+          assert.equal(await page.getByRole('menuitem', { name: /Blank (doc|sheet|deck)/ }).count(), 0, 'a create row on a phone');
+          assert.equal(await page.getByRole('button', { name: /^(New|Create a doc|New doc)$/ }).count(), 0, 'a create button on a phone');
+          await shot('no-new');
+        });
+        assert.deepEqual(errors, [], `page errors: ${errors.join('; ')}`);
+        return;
+      }
 
       await t(`${tag}: the button reads New; level 1 is three type tiles, New folder under a rule`, async () => {
         assert.equal(await page.getByRole('button', { name: 'Create a doc' }).count(), 0, 'the old label is gone');
@@ -332,9 +347,7 @@ async function startServer(worker, env) {
         await page.waitForFunction(() => !new URLSearchParams(location.search).has('edit'), null, { timeout: 15000 });
         await page.waitForFunction(() => [...document.querySelectorAll('iframe')].length > 0);
         await page.frameLocator('iframe[aria-label="Document content"]').locator('body').waitFor({ timeout: 15000 });
-        // A phone views and comments only (shell/src/phone.js): the new doc
-        // opens there to read and comment, not in Edit.
-        await doc().waitForFunction((m) => document.documentElement.getAttribute('data-tdoc-interaction-mode') === m, phone ? 'comment' : 'edit');
+        await doc().waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
         await page.reload();
         await page.frameLocator('iframe[aria-label="Document content"]').locator('body').waitFor({ timeout: 15000 });
         await doc().waitForFunction(() => document.documentElement.hasAttribute('data-tdoc-interaction-mode') && document.documentElement.getAttribute('data-tdoc-interaction-mode') !== 'edit', null, { timeout: 15000 });
@@ -350,13 +363,6 @@ async function startServer(worker, env) {
         await frame.locator('[data-tdoc-slide]').first().waitFor({ timeout: 15000 });
         assert.equal(await frame.locator('section[data-tdoc-slide]').count(), 3, 'three starter slides');
         const doc = page.frames().find((f) => f.url().includes('/frame'));
-        if (phone) {
-          // A phone does not edit: the deck opens in Comment, never editable.
-          await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'comment');
-          assert.equal(await doc.evaluate(() => !!document.querySelector('[contenteditable="true"]')), false, 'editable on a phone');
-          assert.equal(await page.locator('.tdoc-editor-toolbar').count(), 0, 'an editor bar on a phone');
-          return;
-        }
         await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
         if (SHOTS && sheets) { await page.waitForTimeout(400); await page.screenshot({ path: path.join(SHOTS, `${label}-blank-deck-edit.png`) }); }
         // Retitle the cover and add a bullet: plain text edits inside a slide.
@@ -402,9 +408,9 @@ async function startServer(worker, env) {
           const frame = page.frameLocator('iframe[aria-label="Document content"]');
           await frame.locator('.tdoc-sheet').first().waitFor({ timeout: 15000 });
           const doc = page.frames().find((f) => f.url().includes('/frame'));
-          await doc.waitForFunction((m) => document.documentElement.getAttribute('data-tdoc-interaction-mode') === m, phone ? 'comment' : 'edit');
-          // Ready to edit: the grid's rows and (not on a phone, which views
-          // and comments only) its Add row, and a full page
+          await doc.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
+          // Ready to edit: the grid's rows and (not on a phone, which has no
+          // editing chrome: a double-tap edits) its Add row, and a full page
           // sheet (no full screen or "Open the doc" chrome: it is the doc).
           await frame.locator('.tdoc-sheet .ts-row').first().waitFor();
           if (/phone/.test(tag)) assert.equal(await frame.getByRole('button', { name: 'Add row' }).isVisible(), false, 'a phone has no Add row');
@@ -434,6 +440,7 @@ async function startServer(worker, env) {
   try {
     for (const sheets of [true, false]) {
       await run('desktop', { width: 1280, height: 860 }, sheets);
+      await run('narrow', { width: 390, height: 844 }, sheets);
       await run('phone', { width: 390, height: 844 }, sheets);
     }
   } finally {

@@ -626,15 +626,16 @@ ${M.tableHtml({ name: 'Inventory', columns: [{ name: 'Item', type: 'text' }, { n
       const slug = new URL(page.url()).pathname.split('/')[2];
       assert(/<td>First item<\/td>/.test(fs.readFileSync(path.join(root, slug, 'v2', 'index.html'), 'utf8')), 'saved');
       assert(JSON.parse(fs.readFileSync(path.join(root, slug, 'meta.json'), 'utf8')).title === 'Untitled sheet');
-      // Phone: the same menu, the same sheet.
-      const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      // A phone-wide mouse window: the same menu, the same sheet. (A touch
+      // phone has no New: it views and comments only, shell/src/phone.js.)
+      const phone = await browser.newContext({ viewport: { width: 390, height: 844 } });
       const p2 = await phone.newPage();
       await p2.goto(`${base}/`);
-      await p2.getByRole('button', { name: 'New', exact: true }).tap();
-      await p2.getByRole('menuitem', { name: 'Sheet', exact: true }).tap();
+      await p2.getByRole('button', { name: 'New', exact: true }).click();
+      await p2.getByRole('menuitem', { name: 'Sheet', exact: true }).click();
       await p2.getByRole('menuitem', { name: /Blank sheet/ }).waitFor();
       await shot(p2, 'hub-new-sheet-menu-phone');
-      await p2.getByRole('menuitem', { name: /Blank sheet/ }).tap();
+      await p2.getByRole('menuitem', { name: /Blank sheet/ }).click();
       await p2.waitForURL(/\/d\/[^/]+\/v\/1(?:[?#]|$)/, { timeout: 15000 });
       await p2.frameLocator('iframe[aria-label="Document content"]').locator('.tdoc-sheet .ts-row').first().waitFor({ timeout: 15000 });
       await p2.waitForTimeout(400);

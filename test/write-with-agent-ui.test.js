@@ -6,7 +6,7 @@
 // stays. Flag off: the copy line only. With agentProgress off (still dev
 // mode) the doc opens the same, on the plain Sent / Delivered line with no
 // progress pill. Real worker routes behind a local HTTP
-// server, real built shell, Chromium; desktop and phone.
+// server, real built shell, Chromium; desktop and a phone-wide mouse window.
 //
 // TDOC_TEST_SCREENSHOTS=<dir> writes the dialog and the opened doc per viewport.
 const assert = require('assert/strict');
@@ -127,7 +127,9 @@ async function startServer(worker, env) {
     if (agents) await env.META.put('account-notify:acct-alice', JSON.stringify([{ provider: 'local', device: 'mbp', cli: 'claude' }]));
     const { server, base } = await startServer(worker, env);
     const phone = viewport.width < 600;
-    const context = await browser.newContext({ viewport, ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
+    // A phone-wide window with a mouse: a touch phone has no New at all (it
+    // views and comments only, shell/src/phone.js; create-menu-ui covers it).
+    const context = await browser.newContext({ viewport });
     await context.addCookies([{ name: 'tdoc_sid', value: SID, url: base }]);
     await context.addInitScript(({ on, progressOn }) => {
       try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {}
@@ -143,7 +145,7 @@ async function startServer(worker, env) {
       await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(SHOTS, `${label}-${name}.png`) });
     };
-    const press = (locator) => (phone ? locator.tap() : locator.click());
+    const press = (locator) => locator.click();
     const openDialog = async () => {
       await press(page.getByRole('button', { name: 'New', exact: true }));
       await press(page.getByRole('menuitem', { name: 'Doc', exact: true }));
@@ -221,14 +223,14 @@ async function startServer(worker, env) {
     }
   };
 
-  for (const [label, viewport] of [['desktop', { width: 1280, height: 860 }], ['phone', { width: 390, height: 844 }]]) {
+  for (const [label, viewport] of [['desktop', { width: 1280, height: 860 }], ['narrow', { width: 390, height: 844 }]]) {
     await run(label, viewport, { agents: true });
     await run(label, viewport, { agents: false });
   }
   await run('desktop', { width: 1280, height: 860 }, { agents: true, flag: false });
   await run('desktop', { width: 1280, height: 860 }, { agents: true, failSend: true });
   await run('desktop', { width: 1280, height: 860 }, { agents: true, progress: false });
-  await run('phone', { width: 390, height: 844 }, { agents: true, progress: false });
+  await run('narrow', { width: 390, height: 844 }, { agents: true, progress: false });
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

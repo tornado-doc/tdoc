@@ -609,8 +609,8 @@ async function startServer(worker, env) {
           // One toolbar row under Needs you: the view menu, filter, sort, Select.
           const bar = await p.locator('.mda-pbar').evaluate((el) => ({ h: el.getBoundingClientRect().height, rows: el.querySelectorAll('.mda-scroll').length }));
           assert.ok(bar.h <= 48, `toolbar is one row (${bar.h}px)`);
-          const newBtn = await p.locator('.mda-new').boundingBox();
-          assert.ok(newBtn.height >= 44, `New is ${newBtn.height}px tall`);
+          // No New: a phone views and comments only (shell/src/phone.js).
+          assert.equal(await p.locator('.mda-new').count(), 0, 'no New on a phone');
           await shot(p, `a-phone-${width}`);
           await shot(p, `a-phone-${width}-full`, true);
           assert.deepEqual(errs, []);
@@ -697,7 +697,7 @@ async function startServer(worker, env) {
         } finally { await ctx.close(); }
       });
 
-      await t(`phone ${width}, flag on: ⋯ on a row (Star first), Select for batch actions, New by type, the other views`, async () => {
+      await t(`phone ${width}, flag on: ⋯ on a row (Star first), Select for batch actions, no New, the other views`, async () => {
         const { context: ctx, page: p, errors: errs } = await open({ width, height: 844 });
         try {
           await p.goto(`${base}/me`);
@@ -724,11 +724,8 @@ async function startServer(worker, env) {
           await shot(p, `a-phone-${width}-select`);
           await p.getByRole('button', { name: 'Done', exact: true }).click();
           assert.equal(await p.locator('.mda-prow .row-check, .batch-bar').count(), 0);
-          // New: the type tiles.
-          await p.locator('.mda-new').click();
-          await p.locator('.mk-tile[data-kind="doc"]').waitFor();
-          await shot(p, `a-phone-${width}-new`);
-          await p.keyboard.press('Escape');
+          // No New on a phone: it views and comments only (shell/src/phone.js).
+          assert.equal(await p.getByRole('button', { name: 'New', exact: true }).count(), 0, 'no New on a phone');
           // Recent, Comments, Trash: the view menu at the left of the toolbar.
           const views = { go: async (name) => { await p.locator('.mda-pview-btn').click(); await p.getByRole('menuitem', { name }).click(); } };
           await views.go(/^Recent/);
@@ -870,7 +867,7 @@ async function startServer(worker, env) {
           assert.equal(await p.locator('.mda, .mda-side, .mda-phone, .mda-prow, .mda-needs').count(), 0);
           assert.equal(await p.locator('.docs-hub.is-phone-a, .docs-hub.is-wide-a').count(), 0, 'no layout A class on the page');
           assert.deepEqual((await p.getByRole('tab').allTextContents()).map((s) => s.trim()), ['Docs', 'Recent', 'Starred', 'Comments', 'Trash', 'Settings']);
-          await p.locator('main.wrap .page-hd .mk-btn').getByText('New').waitFor();
+          assert.equal(await p.locator('main.wrap .page-hd .mk-btn').count(), 0, 'no New on a phone (it views and comments only)');
           await p.getByRole('button', { name: 'Grid view' }).waitFor();
           await p.locator('.batch-bar .select-all').getByText('Select all').waitFor();
           assert.ok(await p.locator('#folder-rows .folder-row').count() >= 2, 'folders are rows at the top of Docs');
