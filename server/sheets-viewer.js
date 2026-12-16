@@ -551,13 +551,14 @@
     // S.frozenCount), and for a reader it wraps to a second line instead of
     // being cut. Only while nobody set its width (or wrap); never saved. A
     // phone does not edit (canEdit), so an editor there reads it wrapped too.
+    tab.autoWrap = false;
     if (expand.page && phone() && tab.data.columns.length) {
       var k0 = colKey(tab, 0), c0 = tab.data.columns[0];
       if (!(k0 in loc.w) && !c0.width) {
         var fit = Math.floor((innerWidth - 34) * 0.6) - numW();
         tab.widths[0] = Math.max(Math.min(120, fit), Math.min(tab.widths[0], fit));
       }
-      if (!(k0 in loc.wrap) && !(k0 in loc.w) && !c0.wrap && !c0.width && tab.index.cols[0].type === 'text') tab.wrap[0] = true;
+      if (!(k0 in loc.wrap) && !(k0 in loc.w) && !c0.wrap && !c0.width && tab.index.cols[0].type === 'text') tab.wrap[0] = tab.autoWrap = true;
     }
     tab.align = tab.data.columns.map(function (col, c) { var k = colKey(tab, c); return loc.align[k] || col.align || ''; });
     // A width somebody set (the document's or this reader's own): the flat
@@ -573,10 +574,19 @@
   }
   // A row's height: set by hand, else one line, else (a wrapped column) as
   // tall as its longest wrapped cell: measured once drawn, estimated before.
+  // A height set by hand was set for the wrap its setter saw. Where this
+  // view wraps a column nobody asked to wrap (a phone's first column,
+  // tab.autoWrap), the set height is a floor, not a cap: a row set short on
+  // a desktop (one line) must not cut the lines the phone wraps it into.
   var LINE_H = 18, PAD_Y = 14, CHAR_W = 7.1;
+  function setHeight(tab, r) { return (tab.heights && tab.heights.get(r)) || 0; }
   function rowHeight(tab, r) {
-    var set = tab.heights && tab.heights.get(r);
-    if (set) return set;
+    var set = setHeight(tab, r);
+    if (set && !tab.autoWrap) return set;
+    var fit = fitHeight(tab, r);
+    return set ? Math.max(set, fit) : fit;
+  }
+  function fitHeight(tab, r) {
     var lines = (tab.lines && tab.lines.get(r)) || 1;
     if (!tab.anyWrap) return lines > 1 ? Math.min(M.MAX_HEIGHT, lines * LINE_H + PAD_Y) : ROW_H;
     var m = tab.measured.get(tab.data.rows[r].tr);
@@ -1134,7 +1144,9 @@
     var changed = false, rows = ui.rows.children;
     for (var k = 0; k < rows.length; k++) {
       var el = rows[k], i = Number(el.getAttribute('data-i')), r = tab.order[i];
-      if (r == null || (tab.heights && tab.heights.get(r))) continue;
+      if (r == null) continue;
+      var set = setHeight(tab, r);
+      if (set && !tab.autoWrap) continue;
       var ln = (tab.lines && tab.lines.get(r)) || 1;
       var need = ln > 1 ? Math.min(M.MAX_HEIGHT, ln * LINE_H + PAD_Y) : ROW_H;
       for (var c = el.firstChild; c; c = c.nextSibling) {
@@ -1143,9 +1155,10 @@
         for (var j = 0; j < kids.length; j++) inner = Math.max(inner, kids[j].offsetTop + kids[j].offsetHeight);
         need = Math.max(need, Math.ceil(inner + 7 + 1));
       }
-      var tr = tab.data.rows[r].tr;
-      if (Math.abs(need - rowH(tab, i)) > 1) { tab.measured.set(tr, need); changed = true; }
-      else if (!tab.measured.has(tr)) tab.measured.set(tr, rowH(tab, i));
+      // measured: the row's own fit; what it is drawn at may be a set height above it.
+      var tr = tab.data.rows[r].tr, drawn = rowH(tab, i), shown = set ? Math.max(set, need) : need;
+      if (Math.abs(shown - drawn) > 1) { tab.measured.set(tr, need); changed = true; }
+      else if (!tab.measured.has(tr)) tab.measured.set(tr, set ? need : drawn);
     }
     if (!changed) return false;
     var keep = ui.grid.scrollTop;
