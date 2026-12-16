@@ -1,7 +1,8 @@
 // My docs "New": pick the type (Doc · Sheet · Slides), then the method, with
 // New folder under a rule at the bottom. Real worker routes (in-process
 // harness) behind a local HTTP server, real built shell runtime, real
-// Chromium; desktop and phone, the `sheets` flag on and off.
+// Chromium; desktop and a phone-wide mouse window, the `sheets` flag on and
+// off; a phone has no New at all (it views and comments only).
 //
 // TDOC_TEST_SCREENSHOTS=<dir> writes level 1 and each level 2 per viewport.
 const assert = require('assert/strict');
@@ -113,7 +114,9 @@ async function startServer(worker, env) {
     withEtags(env.DOCS);
     await seed(env);
     const { server, base } = await startServer(worker, env);
-    const phone = viewport.width < 600;
+    // A touch phone. "narrow" is a phone-wide window with a mouse, which
+    // still creates and edits; a phone does neither (shell/src/phone.js).
+    const phone = label === 'phone';
     const context = await browser.newContext({
       viewport,
       ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}),
@@ -164,6 +167,18 @@ async function startServer(worker, env) {
     try {
       await page.goto(`${base}/me`);
       await page.locator('.doc-row[data-slug="q4-roadmap"]').waitFor();
+
+      if (phone) {
+        await t(`${tag}: no New on a phone (it views and comments only): no Blank doc, sheet or deck, no import`, async () => {
+          await page.waitForTimeout(300);
+          assert.equal(await newButton.count(), 0, 'a New button on a phone');
+          assert.equal(await page.getByRole('menuitem', { name: /Blank (doc|sheet|deck)/ }).count(), 0, 'a create row on a phone');
+          assert.equal(await page.getByRole('button', { name: /^(New|Create a doc|New doc)$/ }).count(), 0, 'a create button on a phone');
+          await shot('no-new');
+        });
+        assert.deepEqual(errors, [], `page errors: ${errors.join('; ')}`);
+        return;
+      }
 
       await t(`${tag}: the button reads New; level 1 is three type tiles, New folder under a rule`, async () => {
         assert.equal(await page.getByRole('button', { name: 'Create a doc' }).count(), 0, 'the old label is gone');
@@ -425,6 +440,7 @@ async function startServer(worker, env) {
   try {
     for (const sheets of [true, false]) {
       await run('desktop', { width: 1280, height: 860 }, sheets);
+      await run('narrow', { width: 390, height: 844 }, sheets);
       await run('phone', { width: 390, height: 844 }, sheets);
     }
   } finally {

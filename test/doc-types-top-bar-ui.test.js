@@ -1,7 +1,8 @@
 // Every doc type has the same top bar (Julie, 2026-11-11): a doc, a sheet and
 // a deck show the same items in the bar (title, Comment, Share / Publish, ⋯,
 // space, account), the same ⋯ menu (Read / Comment / Edit, history, Download
-// & copy, …) and, in Edit mode, the same editor bar with Save. Type-specific
+// & copy, …; a phone has no Edit, it views and comments only) and, in Edit
+// mode, the same editor bar with Save. Type-specific
 // controls (the sheet's grid toolbar, the slide controls) live in the
 // content below it. Desktop and phone; a sheet in full screen and a sheet on
 // its own page (?sheet=1) keep the bar too.
@@ -92,7 +93,9 @@ function waitForServer(port, timeout = 8000) {
           if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, `top-bar-${slug}-${label}.png`) }); }
         }
         const doc = JSON.stringify(seen['a-doc']);
-        assert(seen['a-doc'].menu.some((x) => /Mode/.test(x)) && seen['a-doc'].menu.some((x) => /Edit/.test(x)), `the doc's ⋯ has the mode switch: ${doc}`);
+        // A phone views and comments only (shell/src/phone.js): Read and
+        // Comment, no Edit, on every type alike.
+        assert(seen['a-doc'].menu.some((x) => /Mode/.test(x)) && seen['a-doc'].menu.some((x) => /Edit/.test(x)) === !mobile, `the doc's ⋯ has the mode switch${mobile ? ', without Edit' : ''}: ${doc}`);
         for (const slug of ['a-sheet', 'a-deck']) {
           assert(JSON.stringify(seen[slug].bar) === JSON.stringify(seen['a-doc'].bar), `${slug} bar ${JSON.stringify(seen[slug].bar)} ≠ doc bar ${JSON.stringify(seen['a-doc'].bar)}`);
           // A phone's sheet doc adds one row, its search (the page shows the
@@ -104,7 +107,7 @@ function waitForServer(port, timeout = 8000) {
         await context.close();
       });
 
-      await test(`${label}: Edit mode shows the same editor bar with Save on every type`, async () => {
+      if (!mobile) await test(`${label}: Edit mode shows the same editor bar with Save on every type`, async () => {
         const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
         const page = await context.newPage();
         for (const slug of ['a-doc', 'a-sheet', 'a-deck']) {
@@ -134,12 +137,23 @@ function waitForServer(port, timeout = 8000) {
           const box = await page.locator('iframe[aria-label="Document content"]').boundingBox();
           const barBox = await page.locator('.tdoc-bar').first().boundingBox();
           assert(box.y >= barBox.y + barBox.height - 1, `${url}: the sheet sits under the bar`);
+          if (mobile) {
+            // A phone: Read / Comment only, no Edit, no editor bar, no Add row.
+            await chooseMode(page, 'Read');
+            await page.locator('.tdoc-bar #tdoc-more-btn').click();
+            await page.locator('[data-action="mode-comment"]').waitFor();
+            assert(await page.locator('[data-action="mode-edit"]').count() === 0, `${url}: no Edit on a phone`);
+            await page.keyboard.press('Escape');
+            assert(!(await page.locator('.tdoc-editor-toolbar').count()), `${url}: no editor bar on a phone`);
+            assert(!(await page.frameLocator('iframe[aria-label="Document content"]').getByRole('button', { name: 'Add row' }).isVisible()), `${url}: a phone has no Add row`);
+            if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `top-bar-sheet-${url.includes('?') ? 'alone' : 'expanded'}-${label}.png`) });
+            await chooseMode(page, 'Comment');
+            continue;
+          }
           await chooseMode(page, 'Edit');
           await frame.waitForFunction(() => document.documentElement.getAttribute('data-tdoc-interaction-mode') === 'edit');
           await page.locator('.tdoc-editor-toolbar').waitFor();
-          // A phone has no sheet editing chrome (no Add row): Edit is there all the same.
-          if (mobile) assert(!(await page.frameLocator('iframe[aria-label="Document content"]').getByRole('button', { name: 'Add row' }).isVisible()), `${url}: a phone has no Add row`);
-          else await page.frameLocator('iframe[aria-label="Document content"]').getByRole('button', { name: 'Add row' }).waitFor();
+          await page.frameLocator('iframe[aria-label="Document content"]').getByRole('button', { name: 'Add row' }).waitFor();
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `top-bar-sheet-${url.includes('?') ? 'alone' : 'expanded'}-${label}.png`) });
           await chooseMode(page, 'Comment');
         }

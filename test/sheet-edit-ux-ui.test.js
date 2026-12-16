@@ -95,6 +95,29 @@ function waitForServer(port, timeout = 8000) {
         await shot('comment');
         await page.keyboard.press('Escape');
 
+        if (slug === 'phone') {
+          // A phone views and comments only (product decision, 2026-12-15;
+          // shell/src/phone.js): no Edit to choose, and the column's menu
+          // holds a reader's tools, nothing that edits.
+          await page.locator('.tdoc-bar #tdoc-more-btn').click();
+          await page.locator('[data-action="mode-comment"]').waitFor();
+          assert(await page.locator('[data-action="mode-edit"]').count() === 0, 'no Edit on a phone');
+          await page.keyboard.press('Escape');
+          await chooseMode(page, 'Read');
+          await frame.waitForFunction(() => !document.querySelector('.ts-pop'));
+          const b = f.getByRole('button', { name: 'Next action column menu' });
+          if (await b.count()) {
+            await b.evaluate((el) => el.scrollIntoView({ block: 'nearest', inline: 'center' }));
+            await b.tap({ force: true });
+            await page.waitForTimeout(400);
+            const all = await frame.evaluate(() => [...document.querySelectorAll('.ts-pop .ts-mi')].map((x) => x.textContent.trim()));
+            assert(!all.some((t) => /^(Insert column|Hide column|Delete column|Rename)/.test(t)), `a phone's column menu edits nothing: ${JSON.stringify(all)}`);
+          }
+          await shot('colmenu');
+          assert(!errors.length, `page errors: ${errors.join(' | ')}`);
+          await context.close();
+          return;
+        }
         await chooseMode(page, 'Edit');
         await frameMode('edit');
         assert(await noCommentButton(), 'no "Comment on sheet" in Edit');
@@ -115,7 +138,7 @@ function waitForServer(port, timeout = 8000) {
         const openMenu = async (name) => {
           const b = f.getByRole('button', { name: `${name} column menu` });
           await b.evaluate((el) => el.scrollIntoView({ block: 'nearest', inline: 'center' }));
-          if (slug === 'phone') await b.tap(); else await b.click();
+          await b.click();
           await f.locator('.ts-pop').waitFor();
         };
         await openMenu('Next action');
@@ -123,16 +146,6 @@ function waitForServer(port, timeout = 8000) {
           const pop = document.querySelector('.ts-pop'), box = pop.getBoundingClientRect();
           return [...pop.querySelectorAll('.ts-mi')].slice(0, 4).map((b) => { const r = b.getBoundingClientRect(); return { t: b.textContent.trim(), seen: r.top >= box.top && r.bottom <= box.bottom }; });
         });
-        if (slug === 'phone') {
-          // A phone views and comments only, in Edit too (Julie, 2026-12-15):
-          // the column's menu holds a reader's tools, nothing that edits.
-          const all = await frame.evaluate(() => [...document.querySelectorAll('.ts-pop .ts-mi')].map((b) => b.textContent.trim()));
-          assert(!all.some((t) => /^(Insert column|Hide column|Delete column|Rename)/.test(t)), `a phone's column menu edits nothing: ${JSON.stringify(all)}`);
-          await shot('colmenu');
-          assert(!errors.length, `page errors: ${errors.join(' | ')}`);
-          await context.close();
-          return;
-        }
         assert(JSON.stringify(menu.map((x) => x.t)) === JSON.stringify(['Insert column left', 'Insert column right', 'Hide column C', 'Delete column']), `menu leads with structure: ${JSON.stringify(menu)}`);
         assert(menu.every((x) => x.seen), `all four in view without scrolling: ${JSON.stringify(menu)}`);
         await shot('colmenu');
@@ -140,7 +153,6 @@ function waitForServer(port, timeout = 8000) {
         await frame.waitForFunction(() => document.querySelectorAll('table[data-tdoc-sheet] thead th')[2].hasAttribute('data-hidden'));
         assert(!(await frame.evaluate(() => [...document.querySelectorAll('.ts-h b')].some((b) => b.textContent === 'Next action'))), 'Next action is out of the grid');
         // Delete column F (Notes).
-        // Two taps close together are a double-tap (Rename on a header).
         await page.waitForTimeout(600);
         await openMenu('Notes');
         await f.getByRole('menuitem', { name: 'Delete column' }).click();

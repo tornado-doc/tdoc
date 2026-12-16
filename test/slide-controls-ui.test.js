@@ -1,7 +1,7 @@
 // Slide controls in Edit mode (server/slides-edit.js): add a slide (Title /
 // Bullets / Big number), duplicate, move up and down, delete with Undo, and a
 // Big number slide's image by link -- on a Blank deck, desktop (hover) and
-// phone (tap). Whole slides only: never one inside another; ids follow their
+// tablet (tap; a phone does not edit). Whole slides only: never one inside another; ids follow their
 // slides; nothing of the bar is saved. Real worker routes (in-process
 // harness), real built shell runtime, real Chromium.
 //
@@ -116,8 +116,10 @@ async function startServer(worker, env) {
     withEtags(env.DOCS);
     await seed(env);
     const { server, base } = await startServer(worker, env);
-    const phone = viewport.width < 600;
-    const context = await browser.newContext({ viewport, ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
+    // A touch screen: a tablet. A phone does not edit at all (shell/src/phone.js;
+    // phone-read-only-ui.test.js), so the tap path is a tablet's.
+    const touch = label === 'tablet';
+    const context = await browser.newContext({ viewport, ...(touch ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
     await context.addCookies([{ name: 'tdoc_sid', value: SID, url: base }]);
     await context.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
     // The picture "on the web": served locally, so the test needs no network.
@@ -133,7 +135,7 @@ async function startServer(worker, env) {
       await page.waitForTimeout(250);
       await page.screenshot({ path: path.join(SHOTS, `${label}-${name}.png`) });
     };
-    const press = (locator) => (phone ? locator.tap() : locator.click());
+    const press = (locator) => (touch ? locator.tap() : locator.click());
     const frame = page.frameLocator('iframe[aria-label="Document content"]');
     const doc = () => page.frames().find((f) => f.url().includes('/frame'));
     const bar = frame.locator('.tdoc-slide-bar');
@@ -143,11 +145,11 @@ async function startServer(worker, env) {
       .filter((el) => !el.parentElement.closest('[data-tdoc-slide]'))
       .map((el) => ({ value: el.getAttribute('data-tdoc-slide'), anchor: TdocSelection.slideId(el), heading: (el.querySelector('h1,h2,.tds-num') || {}).textContent })));
     const nested = () => doc().evaluate(() => document.querySelectorAll('[data-tdoc-slide] [data-tdoc-slide]').length);
-    // Point at slide i: hover on a desktop, a tap into its text on a phone.
+    // Point at slide i: hover on a desktop, a tap into its text on a tablet.
     const pick = async (i) => {
       const slide = frame.locator('main > [data-tdoc-slide]').nth(i);
       await slide.scrollIntoViewIfNeeded();
-      if (phone) await slide.locator('h1, h2, .tds-num').first().tap();
+      if (touch) await slide.locator('h1, h2, .tds-num').first().tap();
       else await slide.hover({ position: { x: 60, y: 60 } });
       await bar.waitFor();
       await doc().waitForFunction((n) => {
@@ -175,7 +177,7 @@ async function startServer(worker, env) {
         assert.equal(new Set(start.map((s) => s.value)).size, 3, 'three different ids');
       });
 
-      await t(`${label}: ${phone ? 'a tap into' : 'hovering'} a slide shows its bar`, async () => {
+      await t(`${label}: ${touch ? 'a tap into' : 'hovering'} a slide shows its bar`, async () => {
         await pick(1);
         assert.equal(await barButton('Move slide up').isDisabled(), false);
         assert.equal(await barButton('Delete slide').isDisabled(), false);
@@ -188,7 +190,7 @@ async function startServer(worker, env) {
         assert.ok(inside, 'the bar sits on its slide, on screen');
         assert.equal(await doc().evaluate(() => !!document.querySelector('main .tdoc-slide-bar, main [data-tdoc-provider]')), false, 'the bar is not in the document');
         await shot('bar');
-        if (!phone) {
+        if (!touch) {
           await pick(0);
           assert.equal(await barButton('Move slide up').isDisabled(), true, 'the first slide cannot go up');
         }
@@ -210,7 +212,7 @@ async function startServer(worker, env) {
           assert.equal(await bar.getAttribute('aria-label'), 'Slide 2 of 3', 'the count is the edit root\'s slides only');
           const outside = frame.locator('#outside-slide');
           await outside.scrollIntoViewIfNeeded();
-          if (phone) await outside.locator('h2').tap();
+          if (touch) await outside.locator('h2').tap();
           else await outside.hover({ position: { x: 40, y: 40 } });
           await page.waitForTimeout(150);
           assert.equal(await bar.isVisible(), false, 'a slide outside the edit root got the bar');
@@ -231,7 +233,7 @@ async function startServer(worker, env) {
         const items = (await menu.getByRole('menuitem').allTextContents()).map((s) => s.trim());
         assert.deepEqual(items.map((s) => s.split(/(?<=[a-z])(?=[A-Z])/)[0]), ['Title', 'Bullets', 'Big number']);
         await shot('add-menu');
-        if (!phone) {
+        if (!touch) {
           // Keyboard: the menu opens on its first item; ↓ walks it; Escape returns.
           assert.equal(await doc().evaluate(() => document.activeElement.getAttribute('data-layout')), 'title');
           await page.keyboard.press('ArrowDown');
@@ -392,7 +394,7 @@ async function startServer(worker, env) {
         await frame.locator('[data-tdoc-slide]').first().waitFor();
         await doc().waitForFunction(() => /^(read|comment)$/.test(document.documentElement.getAttribute('data-tdoc-interaction-mode') || 'read'));
         const slide = frame.locator('main > [data-tdoc-slide]').nth(1);
-        if (phone) await slide.locator('h2').tap(); else await slide.hover({ position: { x: 60, y: 60 } });
+        if (touch) await slide.locator('h2').tap(); else await slide.hover({ position: { x: 60, y: 60 } });
         await page.waitForTimeout(200);
         assert.equal(await bar.isVisible().catch(() => false), false, 'the slide bar showed to a reader');
         assert.notEqual(await doc().evaluate(() => document.documentElement.getAttribute('data-tdoc-interaction-mode')), 'edit');
@@ -407,7 +409,7 @@ async function startServer(worker, env) {
 
   try {
     await run('desktop', { width: 1280, height: 860 });
-    await run('phone', { width: 390, height: 844 });
+    await run('tablet', { width: 820, height: 1180 });
   } finally {
     await browser.close();
   }

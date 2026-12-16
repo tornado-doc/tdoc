@@ -37,7 +37,9 @@ export function droppedText(dropped) {
   return 'Part of the text changed since; that suggestion was dropped. Ask again to regenerate it.';
 }
 
-export function useSuggestions({ slug, version, enabled, send, onToast, onPublished, onAccepted }) {
+// readOnly: a phone (shell/src/phone.js), where nothing changes the doc:
+// suggestions show and may be rejected, Accept does nothing.
+export function useSuggestions({ slug, version, enabled, readOnly = false, send, onToast, onPublished, onAccepted }) {
   const [sets, setSets] = useState([]);
   const [shown, setShown] = useState({});
   const [activeKey, setActiveKey] = useState(null);
@@ -338,9 +340,10 @@ export function useSuggestions({ slug, version, enabled, send, onToast, onPublis
     prev: () => step(-1),
     // The one on screen (`active`, from what the frame could show), never a
     // focus that outran the frame's report: nobody accepts what they did not see.
-    accept: (key) => decide([key || ordered.find((p) => p.key === activeKey)?.key].filter(Boolean), 'accept'),
+    accept: (key) => (readOnly ? undefined : decide([key || ordered.find((p) => p.key === activeKey)?.key].filter(Boolean), 'accept')),
     reject: (key) => decide([key || ordered.find((p) => p.key === activeKey)?.key].filter(Boolean), 'reject'),
-    acceptAll: () => decide(ordered.map((p) => p.key), 'accept'),
+    acceptAll: () => (readOnly ? undefined : decide(ordered.map((p) => p.key), 'accept')),
+    readOnly,
     rejectAll: () => decide(pending.map((p) => p.key), 'reject'),
     review: (commentId) => {
       const p = ordered.find((x) => x.edit.comment_id === commentId || (x.set.comment_ids || []).includes(commentId));

@@ -234,6 +234,10 @@ async function startServer(worker, env) {
       assert.ok(low.y > box.y + 100, `the drawer dropped (${box.y} -> ${low.y})`);
       const width = await v.page.evaluate(() => document.documentElement.scrollWidth);
       assert.ok(width <= 390, `no sideways scroll (${width})`);
+      // A phone views and comments only, the owner too (shell/src/phone.js):
+      // an older version is there to read and share, not to Restore.
+      assert.equal(await rows(drawer).nth(1).getByRole('button', { name: 'Share this version' }).count(), 1, 'Share this version stays');
+      assert.equal(await drawer.getByRole('button', { name: 'Restore' }).count(), 0, 'no Restore on a phone');
       await shot(v.page, 'history-phone-selected.png');
       await v.ctx.close();
     });

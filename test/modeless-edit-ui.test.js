@@ -81,10 +81,12 @@ ${FILLER}
   // A browser context as the published doc page would be: the local server
   // calls itself "local" (no version poll, no Edited line), so the boot is
   // patched to "published", as reply-activity-ui does.
-  async function newContext({ flag = true, idleMs = 120_000, shell = {}, mobile = false, reducedMotion, extraCommands = null } = {}) {
+  // mobile: an iPhone (a phone views and comments only: shell/src/phone.js);
+  // narrow: a phone-wide desktop window with a mouse, which still edits.
+  async function newContext({ flag = true, idleMs = 120_000, shell = {}, mobile = false, narrow = false, reducedMotion, extraCommands = null } = {}) {
     const context = await browser.newContext(mobile
       ? { ...devices['iPhone 13'], viewport: { width: 390, height: 844 }, reducedMotion }
-      : { viewport: { width: 1280, height: 800 }, reducedMotion });
+      : { viewport: narrow ? { width: 390, height: 844 } : { width: 1280, height: 800 }, reducedMotion });
     await context.addInitScript(([flagOn, idle, extra]) => {
       window.__TDOC_FLAGS__ = { modelessEdit: flagOn };
       window.__TDOC_MODELESS_IDLE_MS = idle;
@@ -420,9 +422,23 @@ ${FILLER}
       await writer.close(); await reader.close();
     });
 
-    await test('phone: tap to type, the bubble stays on screen below the selection', async () => {
+    await test('phone: the owner\'s page is not modeless there: no Edit, never editable, a tap types nothing', async () => {
       reset();
       const context = await newContext({ mobile: true });
+      const { page, frame } = await openDoc(context);
+      assert(await frame.evaluate(() => document.documentElement.getAttribute('data-tdoc-interaction-mode')) === 'comment', 'a phone opens in Comment');
+      await frame.locator('#intro').tap();
+      await page.keyboard.type(' Phone.');
+      await page.waitForTimeout(400);
+      assert(!(await frame.evaluate(() => document.querySelector('#intro').textContent.includes('Phone.'))), 'a phone typed into the page');
+      assert(!(await frame.evaluate(() => !!document.querySelector('[contenteditable="true"]'))), 'the page is editable on a phone');
+      assert(versions().length === 1, 'a phone published a version');
+      await context.close();
+    });
+
+    await test('a phone-wide window with a mouse: click to type, the bubble stays on screen below the selection', async () => {
+      reset();
+      const context = await newContext({ narrow: true });
       const { page, frame } = await openDoc(context);
       await caretAtEnd(frame, '#intro');
       await page.keyboard.type(' Phone.');

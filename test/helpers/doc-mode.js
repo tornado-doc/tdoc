@@ -11,4 +11,15 @@ async function chooseMode(page, label) {
   await page.locator(modeSelector(value)).waitFor();
 }
 
-module.exports = { chooseMode, modeSelector };
+// A phone views and comments only (shell/src/phone.js): its ⋯ has no Edit.
+// Checks that, then picks Comment, the most a phone may do.
+async function phoneHasNoEdit(page) {
+  await page.locator('.tdoc-bar #tdoc-more-btn').click();
+  await page.getByRole('menuitemradio', { name: 'Comment', exact: true }).waitFor();
+  const edits = await page.getByRole('menuitemradio', { name: 'Edit', exact: true }).count();
+  await page.keyboard.press('Escape');
+  if (edits) throw new Error('Edit is offered on a phone');
+  await chooseMode(page, 'Comment');
+}
+
+module.exports = { chooseMode, modeSelector, phoneHasNoEdit };

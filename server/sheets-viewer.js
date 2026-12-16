@@ -60,8 +60,9 @@
   // A phone: a touch screen with no hover, small one way or the other (a
   // phone held sideways is one; a tablet, or a narrow desktop window with a
   // mouse, is not). A phone views and comments only (canEdit, mayEditDoc).
-  // The CSS uses the same query (PHONE_MQ).
-  var PHONE_MQ = '(hover:none) and (pointer:coarse) and (max-width:640px),(hover:none) and (pointer:coarse) and (max-height:640px)';
+  // The CSS uses the same query (PHONE_MQ), one definition with the shell's
+  // and the frame's (shared/phone.mjs).
+  var PHONE_MQ = TdocPhone.PHONE_MQ;
   var PHONE = window.matchMedia ? window.matchMedia(PHONE_MQ) : null;
   function phone() { return !!(PHONE && PHONE.matches); }
   function numW() { return (NARROW && NARROW.matches ? 36 : 48) + (S ? S.gutterW() : 0); }

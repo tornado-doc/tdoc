@@ -238,6 +238,8 @@
       var snapshot = figure.querySelector('[data-tdoc-diagram-snapshot]');
       if (!snapshot) return;
       if (interactionMode !== 'edit') setInteractionMode('edit');
+      // A phone never edits: setInteractionMode turned Edit into Comment.
+      if (interactionMode !== 'edit') return false;
       svg.style.maxWidth = '100%';
       svg.style.height = 'auto';
       snapshot.replaceChildren(document.importNode(svg, true));
@@ -1716,6 +1718,10 @@
   }
   function setInteractionMode(mode, opts) {
     var next = /^(read|comment|edit)$/.test(mode) ? mode : 'read';
+    // A phone views and comments only, whoever may edit (product decision,
+    //  2026-12-15): the shell never offers Edit there (shell/src/phone.js),
+    // and the page is never made editable even if it is asked to be.
+    if (next === 'edit' && typeof TdocPhone !== 'undefined' && TdocPhone.isPhone()) next = 'comment';
     if (interactionMode === 'edit' && next !== 'edit') disableEditing();
     var wasEdit = interactionMode === 'edit';
     interactionMode = next;

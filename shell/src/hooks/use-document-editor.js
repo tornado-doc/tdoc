@@ -102,6 +102,24 @@ export function useDocumentEditor({
   useEffect(() => { dropEditParam(); }, []);
   const [dirty, setDirty] = useState(false);
   const [checking, setChecking] = useState(false);
+  // Edit taken away while in it (a phone, which never edits: phone.js; the
+  // window turned into one, as iPad Split View or a foldable can): back to
+  // Comment, or Read, without the save-or-discard question. The draft stays
+  // in this browser's store, offered again where Edit is; the page goes back
+  // to the published body, so comments anchor to published text. The
+  // snapshot that restore sends back is not a discard (forcedExit).
+  const forcedExit = useRef(false);
+  useEffect(() => {
+    if (mode !== 'edit' || config.canEdit) return;
+    if ((dirty || checking) && typeof publishedHtml.current === 'string') {
+      forcedExit.current = true;
+      // The page re-enters Edit for the restore and reports its baseline;
+      // that must not offer the draft straight back.
+      consideringDraft.current = true;
+      send({ type: 'tdoc:editRestore', bodyHtml: publishedHtml.current });
+    }
+    setMode((config.canComment || config.signInToComment) ? 'comment' : 'read');
+  }, [mode, config.canEdit, config.canComment, config.signInToComment, dirty, checking, send]);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(null);
   const [staleDraft, setStaleDraft] = useState(null);
@@ -403,6 +421,14 @@ export function useDocumentEditor({
     editSnapshot(message) {
       consideringDraft.current = false;
       if (typeof message.bodyHtml !== 'string') return;
+      if (forcedExit.current) {
+        // The published body put back by a forced exit from Edit (above):
+        // the draft in the store is kept, not cleared.
+        forcedExit.current = false;
+        setDirty(false);
+        setChecking(false);
+        return;
+      }
       try { markdownHooks.current.onSnapshot?.(message); } catch {}
       const nextDirty = Boolean(message.dirty);
       setChecking(false);

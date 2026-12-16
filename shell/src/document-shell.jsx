@@ -98,6 +98,8 @@ import { useCommentArea, useCommentListPrefs } from './comments/core/comment-are
 import { DEFAULT_FILTER, filterName, groupBy, matchesFilter, sortThreads } from './comments/core/comment-query.js';
 import { useCommentFeed } from './comments/core/use-comment-feed.js';
 import { useNarrowViewport } from './comments/core/narrow.js';
+import { phoneReadOnly } from './phone.js';
+import { usePhone } from './hooks/use-phone.js';
 import { useSheetView } from './document/sheet-view.js';
 import { createExportHtmlRequest } from './document/export-html.js';
 // The download converters load on the first Download (doc-download.js).
@@ -220,11 +222,19 @@ export function DocumentShell({ boot: servedBoot, config: servedConfig }) {
   // left as it is: no /v/N in it.
   const [ownVersion, setOwnVersion] = useState(null);
   const ownVersionRef = useRef(0);
-  const config = useMemo(() => (ownVersion ? {
-    ...servedConfig,
-    version: ownVersion.n,
-    versions: [...(servedConfig.versions || []).filter((v) => Number(v.n) !== ownVersion.n), ownVersion],
-  } : servedConfig), [servedConfig, ownVersion]);
+  // A phone views and comments only, whoever may edit (product decision, 2026-12-15):
+  // the config it works from has no editing permission (phone.js), so Edit,
+  // the modeless page, rename, Restore and Accept on AI suggestions are not
+  // offered there. A tablet, or a narrow desktop window with a mouse, edits.
+  const phone = usePhone();
+  const config = useMemo(() => {
+    const served = phone ? phoneReadOnly(servedConfig) : servedConfig;
+    return ownVersion ? {
+      ...served,
+      version: ownVersion.n,
+      versions: [...(served.versions || []).filter((v) => Number(v.n) !== ownVersion.n), ownVersion],
+    } : served;
+  }, [servedConfig, ownVersion, phone]);
   const boot = useMemo(() => (ownVersion ? {
     ...servedBoot,
     oldVersion: null,
@@ -1000,6 +1010,8 @@ export function DocumentShell({ boot: servedBoot, config: servedConfig }) {
     slug: config.slug,
     version: config.version,
     enabled: suggestOn,
+    // A phone sees suggestions and may Reject them, never Accept (publish).
+    readOnly: Boolean(config.phone),
     send: bridge.send,
     onToast: showToast,
     onPublished: (v) => { location.href = `/d/${encodeURIComponent(config.slug)}/v/${v}`; },
@@ -3260,8 +3272,8 @@ export function DocumentShell({ boot: servedBoot, config: servedConfig }) {
           {toast.text}
         </div>
       ) : null}
-      {suggestOn && !(narrow && (drawerOpen || composer)) && !comparing && !historyOpen ? <SuggestReviewBar suggestions={suggestions} narrow={narrow} /> : null}
-      {suggestOn && suggestions.rect && !narrow && !comparing && !historyOpen && !composer ? (() => {
+      {suggestOn && !(narrow && (drawerOpen || composer)) && !comparing && !historyOpen ? <SuggestReviewBar suggestions={suggestions} narrow={narrow} readOnly={Boolean(config.phone)} /> : null}
+      {suggestOn && suggestions.rect && !narrow && !config.phone && !comparing && !historyOpen && !composer ? (() => {
         const frameBox = bridge.frameRef.current?.getBoundingClientRect();
         const top = (frameBox?.top || frameTop) + suggestions.rect.docY - bridge.layout.scrollY + 6;
         if (top < (frameBox?.top || frameTop) || top > window.innerHeight - 120) return null;

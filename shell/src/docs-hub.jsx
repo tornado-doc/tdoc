@@ -6,6 +6,7 @@ import { AppButton } from './ui/button.jsx';
 import { AppSelect } from './ui/select.jsx';
 import { AppMenu, AppMenuItem, AppMenuSeparator } from './ui/menu.jsx';
 import { AgentRecipe, CreateMenu, agentRecipeFor } from './create-from-scratch.jsx';
+import { usePhone } from './hooks/use-phone.js';
 import { WriteWithAiDialog } from './write-with-ai.jsx';
 import { createBlankDeck } from './blank-deck.js';
 import { SheetDropHint, SheetFilePicker, SheetImportDialog, createBlankSheet, isSheetFileName, sheetErrorText, useSheetFileDrop } from './sheet-import.jsx';
@@ -602,7 +603,11 @@ function ClaimHandleDialog({ suggested, current, onClose }) {
 // rows and menus are the shared docs-hub/rows.jsx components; every modal is
 // the AppDialog facade. This component only decides what is on screen.
 export function DocsHub({ boot }) {
-  const capabilities = { folders: true, delete: true, star: true, create: true, ...(boot.capabilities || {}) };
+  // A phone views and comments only (shell/src/phone.js): a new doc there
+  // could not be written, so no New menu, no Blank doc / sheet / deck, no
+  // import or spreadsheet drop.
+  const phone = usePhone();
+  const capabilities = { folders: true, delete: true, star: true, create: true, ...(boot.capabilities || {}), ...(phone ? { create: false } : {}) };
   const viewer = boot.identity?.login || '';
   // The account menu follows a name saved in Settings without a reload.
   const [identity, setIdentity] = useState(() => boot.identity || null);
@@ -1212,10 +1217,10 @@ export function DocsHub({ boot }) {
     if (view === 'recent') return `No ${what}${where} opened lately. Docs you open in ${team ? team.name : 'My docs'} show up here.`;
     if (view === 'starred') return `No starred ${what}${where}. Star docs in ${team ? team.name : 'My docs'} to find them here.`;
     if (activeFolder && !kind) return `${spaceFolderById.get(activeFolder)?.name || 'This folder'} is empty. Drag a doc onto the folder to move it here.`;
-    if (team && !kind) return `No docs in ${team.name} yet. Create one, or move one here from My docs.`;
+    if (team && !kind) return phone ? `No docs in ${team.name} yet. Move one here from My docs.` : `No docs in ${team.name} yet. Create one, or move one here from My docs.`;
     return `No ${what}${where} yet.`;
   };
-  const newMenuA = (
+  const newMenuA = phone ? null : (
     <CreateMenu
       create={hub.createDoc}
       team={team ? team.id : ''}
@@ -1409,7 +1414,8 @@ export function DocsHub({ boot }) {
   // then one row per doc: type, title, one meta line, unread, ⋯.
   const phoneFolders = folderTree(spaceFolderList);
   const phoneViewLabel = ({ docs: 'All docs', recent: 'Recent', starred: 'Starred', needs: 'Needs you', comments: 'Comments', sites: 'Sites', trash: 'Trash', settings: team ? 'Team settings' : 'Settings' })[view] || 'All docs';
-  const newFolderA = team || capabilities.folders ? () => setModal({ type: team ? 'new-team-folder' : 'new-folder', top: true }) : null;
+  // Not on a phone either: it views and comments only (shell/src/phone.js).
+  const newFolderA = !phone && (team || capabilities.folders) ? () => setModal({ type: team ? 'new-team-folder' : 'new-folder', top: true }) : null;
   const activeFolderItem = activeFolder ? spaceFolderById.get(activeFolder) : null;
   const activeFolderMenu = activeFolderItem ? (team ? teamFolderMenu : folderMenu)(activeFolderItem) : [];
   const phoneMainA = !phoneA ? null : !team && view === 'settings' ? settingsPageA : (
@@ -1599,7 +1605,7 @@ export function DocsHub({ boot }) {
           {['docs', 'recent', 'starred'].includes(view) ? (
             <div className="page-hd-actions">
               <CatalogLayoutToggle layout={layout} onLayout={setLayout} />
-              {view === 'docs' ? (
+              {view === 'docs' && !phone ? (
                 <CreateMenu
                   create={hub.createDoc}
                   team={team ? team.id : ''}
@@ -1693,7 +1699,7 @@ export function DocsHub({ boot }) {
                   menuFor={teamDocMenu}
                   inFolder={!!teamFolder || shownTeamFolders.length > 0}
                   layout={layout}
-                  empty={teamSearching ? titleEmpty(true) : undefined}
+                  empty={teamSearching ? titleEmpty(true) : phone && !teamFolder && !shownTeamFolders.length ? `No docs in ${team.name} yet. Move one here from My docs.` : undefined}
                   pathForDoc={teamSearching ? teamPathForDoc : null}
                 />
                 <TextSearchResults

@@ -1,6 +1,7 @@
 // ⋯ › "Convert to Sheet" (flag convertToSheet): a prose doc holding a sheet
 // becomes a sheet doc, the standalone full-page sheet of #1077, as a new
-// version. End to end against the local server, desktop and phone, on a
+// version. End to end against the local server, desktop and a phone-wide
+// window (a phone itself is not offered it: it does not edit), on a
 // copy shaped like a real task list (a title, a paragraph, one sheet with
 // comments on two cells):
 //   - the menu offers it to an editor of that doc only: not on a sheet doc,
@@ -236,9 +237,21 @@ ${taskTable()}
     // The cell a comment's anchor resolves to now, as the frame reads it.
     const cellOf = (doc, anchor) => doc.evaluate((a) => { const el = window.__tdocElementHooks.resolve(a); return el ? el.textContent.trim() : null; }, anchor);
 
+    // A phone views and comments only (shell/src/phone.js): no Convert there.
+    await test('phone: no Convert to Sheet, even for the doc\'s editor', async () => {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      await ctx.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { convertToSheet: true }); });
+      const p = await ctx.newPage();
+      await open(p, '/d/task-list-phone');
+      assert(await menu(p) === 0, 'offered on a phone');
+      await ctx.close();
+    });
+
+    // "phone": a phone-wide window with a mouse, which still edits; the
+    // label is the doc fixture's.
     for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 860 }, false], ['phone', { width: 390, height: 844 }, true]]) {
       const slug = `task-list-${label}`;
-      const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: mobile ? 2 : 1 });
+      const context = await browser.newContext({ viewport, deviceScaleFactor: mobile ? 2 : 1 });
       await context.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { convertToSheet: true }); });
       const page = await context.newPage();
       const errors = [];
@@ -263,14 +276,14 @@ ${taskTable()}
       });
 
       await test(`${label}: on by default; with the flag off it is not offered`, async () => {
-        const plain = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+        const plain = await browser.newContext({ viewport });
         await plain.addInitScript(() => { window.__TDOC_FLAGS__ = Object.assign(window.__TDOC_FLAGS__ || {}, { convertToSheet: false }); });
         const p = await plain.newPage();
         await open(p, `/d/${slug}`);
         assert(await menu(p) === 0, 'hidden');
         await plain.close();
         // Unpinned: on by default.
-        const byDefault = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+        const byDefault = await browser.newContext({ viewport });
         const q = await byDefault.newPage();
         await open(q, `/d/${slug}`);
         assert(await menu(q) === 1, 'on by default');

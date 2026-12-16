@@ -117,11 +117,13 @@ export function editedAgo(iso, now = Date.now()) {
 // star ("Edited …", the save status).
 export function DocumentBreadcrumbs({ config, title, onRename, starred = false, onToggleStar = null, titleMenu = null, after = null }) {
   if (config.isLanding) return null;
+  // The owner renames, but not from a phone, where nobody edits (phone.js).
+  const canRename = Boolean(config.isOwner) && !config.phone;
   return (
     <>
       {titleMenu
-        ? <DocumentTitleMenu title={title} canRename={Boolean(config.isOwner)} onRename={onRename}>{titleMenu}</DocumentTitleMenu>
-        : <DocumentTitle title={title} canRename={Boolean(config.isOwner)} onRename={onRename} />}
+        ? <DocumentTitleMenu title={title} canRename={canRename} onRename={onRename}>{titleMenu}</DocumentTitleMenu>
+        : <DocumentTitle title={title} canRename={canRename} onRename={onRename} />}
       {config.viewerStar && onToggleStar ? <DocumentStar starred={starred} onToggle={onToggleStar} /> : null}
       {after}
     </>
@@ -564,7 +566,9 @@ export function DocumentOverflowActions({
           <Copy size={15} /> Copy as Markdown
         </AppMenuItem>
       </AppSubmenu>
-      {config.mode === 'published' ? (
+      {/* Not on a phone: the copy is a new doc, and a phone views and
+          comments only (shell/src/phone.js). */}
+      {config.mode === 'published' && !config.phone ? (
         <AppMenuItem className="tdoc-action-menu-item" data-action="duplicate" onClick={onDuplicate}>
           <CopyPlus size={15} /> Duplicate
         </AppMenuItem>

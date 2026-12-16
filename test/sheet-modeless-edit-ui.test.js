@@ -435,18 +435,19 @@ async function shot(page, name) {
     });
 
     // A phone views and comments only, an editor too (Julie, 2026-12-15).
-    await test('phone: tap a cell, type: nothing is edited; the cell pill comments', async () => {
+    await test('phone: not modeless; tap a cell, type: nothing is edited; the tap comments', async () => {
       reset();
       const context = await newContext({ mobile: true, idleMs: 2500 });
       const { page, frame } = await openSheet(context);
-      await page.locator(modeSelector('edit')).waitFor();
+      // Not modeless on a phone (shell/src/phone.js): Comment.
+      await page.locator(modeSelector('comment')).waitFor();
       await cell(frame, 0, 1).tap();
       await page.keyboard.type('Pho');
       await page.waitForTimeout(500);
       assert(await frame.locator('.ts-editor').count() === 0, 'a phone got a cell editor');
       assert(await tdText(frame, 0, 1) !== 'Pho', 'a phone edited a cell');
       await shot(page, 'sheet-modeless-phone');
-      await frame.locator('.ts-c .tdoc-comment-pill').first().tap();
+      // The cell tap comments on it, as in Comment mode.
       await page.locator('.tdoc-popup textarea').first().waitFor({ timeout: 5000 });
       await page.waitForTimeout(1500);
       assert(latest() === 1, 'a version was published from a phone');

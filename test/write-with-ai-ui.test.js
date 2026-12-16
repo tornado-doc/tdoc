@@ -6,7 +6,7 @@
 // allowance given back; a model failure mid-stream says so and stays. Real
 // worker routes (in-process harness, the response streamed through) and the
 // real built shell in Chromium; only the model is stubbed, streaming its
-// answer a piece at a time. Desktop and phone.
+// answer a piece at a time. Desktop and a phone-wide mouse window.
 // A reasoning model first: "Starting…" at once, then "Thinking… Ns" with its
 // reasoning streaming below as text (never elements, never in the doc), then
 // folded to "Thought for Ns" once the draft begins, a click opening it. No
@@ -171,7 +171,9 @@ async function startServer(worker, env) {
     await seed(env);
     const { server, base } = await startServer(worker, env);
     const phone = viewport.width < 600;
-    const context = await browser.newContext({ viewport, ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
+    // A phone-wide window with a mouse: a touch phone has no New at all (it
+    // views and comments only, shell/src/phone.js; create-menu-ui covers it).
+    const context = await browser.newContext({ viewport });
     await context.addCookies([{ name: 'tdoc_sid', value: SID, url: base }]);
     await context.addInitScript((on) => {
       try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {}
@@ -187,7 +189,7 @@ async function startServer(worker, env) {
       await page.waitForTimeout(200);
       await page.screenshot({ path: path.join(SHOTS, `${label}-${name}.png`) });
     };
-    const press = (locator) => (phone ? locator.tap() : locator.click());
+    const press = (locator) => locator.click();
     const openDoc = async () => {
       await press(page.getByRole('button', { name: 'New', exact: true }));
       await press(page.getByRole('menuitem', { name: 'Doc', exact: true }));
@@ -441,7 +443,7 @@ async function startServer(worker, env) {
 
   try {
     await run('desktop', { width: 1280, height: 860 }, true);
-    await run('phone', { width: 390, height: 844 }, true);
+    await run('narrow', { width: 390, height: 844 }, true);
     await run('desktop', { width: 1280, height: 860 }, false);
   } finally {
     await browser.close();
