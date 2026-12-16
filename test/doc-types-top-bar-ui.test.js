@@ -95,7 +95,11 @@ function waitForServer(port, timeout = 8000) {
         assert(seen['a-doc'].menu.some((x) => /Mode/.test(x)) && seen['a-doc'].menu.some((x) => /Edit/.test(x)), `the doc's ⋯ has the mode switch: ${doc}`);
         for (const slug of ['a-sheet', 'a-deck']) {
           assert(JSON.stringify(seen[slug].bar) === JSON.stringify(seen['a-doc'].bar), `${slug} bar ${JSON.stringify(seen[slug].bar)} ≠ doc bar ${JSON.stringify(seen['a-doc'].bar)}`);
-          assert(JSON.stringify(seen[slug].menu) === JSON.stringify(seen['a-doc'].menu), `${slug} ⋯ ${JSON.stringify(seen[slug].menu)} ≠ doc ⋯ ${JSON.stringify(seen['a-doc'].menu)}`);
+          // A phone's sheet doc adds one row, its search (the page shows the
+          // bar and the grid only); otherwise the same ⋯.
+          const menu = seen[slug].menu.filter((x) => !(slug === 'a-sheet' && mobile && x === 'Search this sheet'));
+          if (slug === 'a-sheet' && mobile) assert(seen[slug].menu[0] === 'Search this sheet', `a phone's sheet ⋯ starts with its search: ${JSON.stringify(seen[slug].menu)}`);
+          assert(JSON.stringify(menu) === JSON.stringify(seen['a-doc'].menu), `${slug} ⋯ ${JSON.stringify(seen[slug].menu)} ≠ doc ⋯ ${JSON.stringify(seen['a-doc'].menu)}`);
         }
         await context.close();
       });

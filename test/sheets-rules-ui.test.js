@@ -371,7 +371,7 @@ async function shot(page, name) {
     });
 
     // ---- phone -------------------------------------------------------------------
-    await test('a phone: rules render; the rules panel is a bottom sheet; no find & replace (no format toolbar)', async () => {
+    await test('a phone: rules render; no rules editing (a phone does not edit); no find & replace (no format toolbar)', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -390,16 +390,14 @@ async function shot(page, name) {
       const f = frameLoc(p);
       await f.locator(cellSel(0, 1)).tap();
       await shot(p, 'rules-edit-phone');
+      // A phone views and comments only, in Edit too (Julie, 2026-12-15):
+      // the column's menu has no Dropdown… or rules, so no rules panel.
       await f.getByRole('button', { name: 'Status column menu' }).tap();
-      await f.getByRole('menuitem', { name: 'Dropdown…' }).tap();
-      const side = f.locator('.ts-side');
-      await side.waitFor();
-      const rect = await frame.evaluate(() => { const r = document.querySelector('.ts-side').getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom, w: innerWidth, h: innerHeight }; });
-      assert(rect.left === 0 && Math.abs(rect.right - rect.w) <= 1 && Math.abs(rect.bottom - rect.h) <= 1, `a bottom sheet: ${JSON.stringify(rect)}`);
+      await f.locator('.ts-pop').waitFor();
+      const items = await frame.evaluate(() => Array.from(document.querySelectorAll('.ts-pop .ts-mi')).map((b) => b.textContent.trim()));
+      assert(!items.some((t) => /^(Dropdown|Conditional|Data validation|Insert column|Delete column)/.test(t)), `a phone's column menu edits nothing: ${JSON.stringify(items)}`);
       await shot(p, 'rules-panel-phone');
-      await side.getByRole('button', { name: 'Done', exact: true }).tap();
-      await frame.waitForFunction(() => document.querySelectorAll('.ts-c[data-c="1"] .ts-dd').length > 5);
-      await side.getByRole('button', { name: 'Close' }).tap();
+      await p.keyboard.press('Escape').catch(() => {});
       assert(!(await frame.evaluate(() => Array.from(document.querySelectorAll('.ts-replace')).some((b) => b.getClientRects().length > 0))), 'no find & replace button on a phone');
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert(overflow <= 1, `no sideways page scroll: ${overflow}`);

@@ -258,6 +258,7 @@ button.tdoc-pin {
 
 .tdoc-mobile-overflow-only,
 .tdoc-phone-overflow-only,
+.tdoc-sheet-phone-only,
 .tdoc-mobile-menu-label {
   display: none !important;
 }
@@ -296,6 +297,12 @@ button.tdoc-pin {
    avatar in layout B); what else it had (the star) is a row here. */
 @media (max-width: 480px) {
   .tdoc-phone-overflow-only { display: flex !important; }
+}
+/* A sheet doc's search, at the width where the sheet's page hides its own
+   search row (server/sheets-viewer.js, max-width 640px). */
+@media (max-width: 640px) {
+  .tdoc-sheet-phone-only { display: flex !important; }
+  .ui-menu-sep.tdoc-sheet-phone-only { display: block !important; }
 }
 /* Starred: My docs' star colour, as on the bar's star. */
 .ui-menu-item[data-action="star"][aria-checked="true"] svg { color: #f5a623; }

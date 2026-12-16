@@ -692,6 +692,16 @@ export function DocumentShell({ boot: servedBoot, config: servedConfig }) {
   // frame's ready message.
   const exportHtml = useMemo(() => createExportHtmlRequest(sendToFrame), [sendToFrame]);
   const [docShape, setDocShape] = useState({ sheets: 0, sheetDoc: false });
+  // A sheet doc is a page that does not move (Julie, 2026-12-15): only its
+  // grid scrolls, inside the frame. Locked here too, the shell's own page
+  // cannot scroll or bounce (iOS rubber-bands the top page even when it
+  // fits, carrying the bar and the whole grid with the finger), and a drag
+  // that reaches the frame's edge stops there (shell.css, .tdoc-sheet-doc).
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('tdoc-sheet-doc', docShape.sheetDoc === true);
+    return () => root.classList.remove('tdoc-sheet-doc');
+  }, [docShape.sheetDoc]);
   // Each page the frame loads (first load, Discard, a save): the Markdown
   // view reopens on it.
   const [frameEpoch, setFrameEpoch] = useState(0);
@@ -2630,6 +2640,7 @@ export function DocumentShell({ boot: servedBoot, config: servedConfig }) {
       onAllowEmbeds={embedsHeld ? () => setDialog({ type: 'allow-embeds' }) : null}
       onConvertToSheet={canConvertToSheet ? () => setDialog({ type: 'convert-sheet' }) : null}
       star={config.viewerStar ? { starred, onToggle: toggleStar } : null}
+      onSheetSearch={docShape.sheetDoc ? () => sendToFrame({ type: 'tdoc:sheetSearch' }) : null}
       {...extra}
     />
   );

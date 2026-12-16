@@ -277,7 +277,16 @@
     '@media screen{',
     '.tdoc-sheet.is-page{position:fixed;left:0;right:0;bottom:0;top:var(--ts-page-top,0px);margin:0;display:flex;flex-direction:column;background:#fff;padding:10px max(16px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}',
     '.tdoc-sheet.is-page .ts-grid{flex:1 1 auto;min-height:0;height:auto!important;width:100%;max-width:none}',
-    '.tdoc-sheet.is-page .ts-tabs,.tdoc-sheet.is-page .ts-bar,.tdoc-sheet.is-page .ts-add-row{flex:none}',
+    // Every row above and below the grid keeps its height: the format
+    // toolbar was squeezed to 21px of its 36 by the grid's flex.
+    '.tdoc-sheet.is-page .ts-fbar,.tdoc-sheet.is-page .ts-tabs,.tdoc-sheet.is-page .ts-bar,.tdoc-sheet.is-page .ts-add-row{flex:none}',
+    // A phone shows the shell's bar and the grid, nothing between (Julie,
+    // 2026-12-15): the search row (its icon and the row count) waits in the
+    // shell's ⋯ (Search this sheet, tdoc:sheetSearch), and comes while it is
+    // in use (is-finding) or there is a view to see (has-view: a query, a
+    // filter, rows left out). A strip of tabs stays when there
+    // are several (with no +: a phone does not edit).
+    '@media (max-width:640px){.tdoc-sheet.is-page:not(.is-finding):not(.has-view) .ts-bar{display:none!important}.tdoc-sheet.is-page{padding-top:6px}}',
     '}',
     // A gutter on the right for the page's comment pins, as in full screen.
     '@media screen and (min-width:900px){.tdoc-sheet.is-page{padding-right:56px}}',
@@ -356,13 +365,13 @@
     // (it was A1's blue ring on load), nor its fill handle. The keyboard's
     // way in (Tab to the grid) picks the first cell.
     '.tdoc-sheet.no-sel .ts-fill{display:none!important}',
-    // A phone (any sheet, whoever may edit it, every mode) has no editing
-    // chrome: no format toolbar, add-tab, editing hint, Add row or Add
-    // column, and no row-height grips down the row numbers, which would take
-    // the finger that meant to scroll. A double-tap still edits the cell; a
-    // header tap sorts; a header's edge still sizes its column. An empty
-    // sheet keeps Add row: there is no cell to start from.
-    '@media (max-width:640px){.tdoc-sheet .ts-fbar,.tdoc-sheet .ts-tab-add,.tdoc-sheet .ts-bar>.ts-note,.tdoc-sheet:not(.is-empty) .ts-add-row,.tdoc-sheet [data-act="addcol"],.tdoc-sheet .ts-rresize{display:none!important}}',
+    // A phone (any sheet, whoever may edit it, every mode) views and
+    // comments only (canEdit): no format toolbar, add-tab, editing hint, Add
+    // row or Add column, no long press for a column's menu, and no column or
+    // row grips, which would take the finger that meant to scroll. A header
+    // tap sorts and a column's menu holds a reader's tools (sort, filter,
+    // hide: the reader's own view); a tap on a cell comments on it.
+    '@media (max-width:640px){.tdoc-sheet .ts-fbar,.tdoc-sheet .ts-tab-add,.tdoc-sheet .ts-bar>.ts-note,.tdoc-sheet .ts-add-row,.tdoc-sheet [data-act="addcol"],.tdoc-sheet .ts-rresize,.tdoc-sheet .ts-resize{display:none!important}}',
     // ...and its rows read as a table that fits the column: text wraps and
     // rows grow, columns share the width, at most about 15 rows tall. On a
     // phone, more than three columns read as one card per row. Full screen
@@ -529,16 +538,15 @@
     // is the one read across, so it stays at the left as the rest scroll
     // (frozen: narrow enough to leave the grid 40% to scroll, see
     // S.frozenCount), and for a reader it wraps to a second line instead of
-    // being cut. Only while nobody set its width (or wrap); never saved. The
-    // wrap is not for an editor, whose Clip on that column must do what it
-    // says.
+    // being cut. Only while nobody set its width (or wrap); never saved. A
+    // phone does not edit (canEdit), so an editor there reads it wrapped too.
     if (expand.page && phone() && tab.data.columns.length) {
       var k0 = colKey(tab, 0), c0 = tab.data.columns[0];
       if (!(k0 in loc.w) && !c0.width) {
         var fit = Math.floor((innerWidth - 34) * 0.6) - numW();
         tab.widths[0] = Math.max(Math.min(120, fit), Math.min(tab.widths[0], fit));
       }
-      if (useLocal() && !(k0 in loc.wrap) && !(k0 in loc.w) && !c0.wrap && !c0.width && tab.index.cols[0].type === 'text') tab.wrap[0] = true;
+      if (!(k0 in loc.wrap) && !(k0 in loc.w) && !c0.wrap && !c0.width && tab.index.cols[0].type === 'text') tab.wrap[0] = true;
     }
     tab.align = tab.data.columns.map(function (col, c) { var k = colKey(tab, c); return loc.align[k] || col.align || ''; });
     // A width somebody set (the document's or this reader's own): the flat
@@ -800,7 +808,10 @@
     b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); fn(); });
     return b;
   }
-  function canEdit() { return config.editing && mode() === 'edit'; }
+  // A phone views and comments, whoever may edit (Julie, 2026-12-15): no
+  // cell editor, no column or tab tools, no format toolbar, no sizing. The
+  // grid is a table to browse; a tap comments, as in Comment mode.
+  function canEdit() { return config.editing && mode() === 'edit' && !phone(); }
   // Modeless editing (flag modelessEdit; the shell's tdoc:mode carries
   // modeless:true): someone who may edit has no Read / Comment / Edit. The
   // grid is Edit mode's, always, and keeps Comment mode's ways to comment
@@ -809,9 +820,9 @@
   // opening a composer: that click selects, for typing.
   // The viewer may load after the mode message: frame-probe.js marks <html>.
   var modeless = document.documentElement.hasAttribute('data-tdoc-modeless');
-  function commenting() { return mode() === 'comment' || (modeless && mode() === 'edit'); }
-  // The column grip: for whoever may edit the doc, in every mode.
-  function canResize() { return config.canEditDoc; }
+  function commenting() { return mode() === 'comment' || ((modeless || phone()) && mode() === 'edit'); }
+  // The column grip: for whoever may edit the doc, in every mode; not on a phone.
+  function canResize() { return config.canEditDoc && !phone(); }
   // Reading (CSS .is-reading): a sheet doc's page or full screen, before
   // the person picks a cell or opens the editor, and not in Edit mode chosen
   // from the menu (modeless editing is always "edit": it waits for a cell).
@@ -924,6 +935,9 @@
     // [structure] collapsed groups are not a filter; hidden rows are not counted.
     var total = S.unhiddenCount(tab), shown = tab.sorder.length;
     ui.count.textContent = shown === total ? fmt(total) + (total === 1 ? ' row' : ' rows') : fmt(shown) + ' of ' + fmt(total) + ' rows';
+    // A view to see (a query, a filter's chip, "6 of 30 rows"): a phone's
+    // sheet page shows its search row while there is one.
+    if (ui.root) ui.root.classList.toggle('has-view', !!tab.query.search || ui.chips.childNodes.length > 0 || shown !== total);
     var m2 = mode();
     ui.addRow.hidden = !canEdit();
     // An empty sheet keeps Add row while reading: there is no cell to start from.
@@ -2997,6 +3011,14 @@
       var v = ui.search.value;
       searchTimer = setTimeout(function () { setQuery(Object.assign(Q.cloneQuery(cur().query), { search: v }), true); }, 140);
     });
+    // A phone's sheet page: the search row, opened from the shell's ⋯, goes
+    // again once it is left empty.
+    ui.searchBox.addEventListener('focusout', function () {
+      setTimeout(function () {
+        if (!book || ui.searchBox.contains(document.activeElement) || ui.search.value || !ui.root.classList.contains('is-finding')) return;
+        setFinding(false);
+      }, 0);
+    });
     ui.search.addEventListener('keydown', function (e) {
       e.stopPropagation();
       if (e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); if (ui.search.value !== cur().query.search) setQuery(Object.assign(Q.cloneQuery(cur().query), { search: ui.search.value }), true); stepMatch(e.shiftKey ? -1 : 1); }
@@ -3036,7 +3058,7 @@
     function dropHold() { if (hold) { clearTimeout(hold.timer); hold = null; } }
     ui.head.addEventListener('pointerdown', function (e) {
       dropHold(); held = false;
-      if (e.pointerType !== 'touch' || !e.isPrimary || !config.canEditDoc) return;
+      if (e.pointerType !== 'touch' || !e.isPrimary || !config.canEditDoc || phone()) return;
       var h = e.target.closest('.ts-h');
       if (!h || e.target.closest('.ts-resize')) return;
       var c = Number(h.getAttribute('data-c'));
@@ -3074,7 +3096,7 @@
     // drawn again as the width changes, and the grip with it.
     ui.head.addEventListener('pointerdown', function (e) {
       var grip = e.target.closest('.ts-resize');
-      if (!grip || e.button > 0) return;
+      if (!grip || e.button > 0 || phone()) return;
       e.preventDefault(); e.stopPropagation();
       var c = Number(grip.parentElement.getAttribute('data-c')), tab = cur(), x0 = e.clientX, w0 = tab.widths[c];
       startSizing(ui.head, e, function (ev) {
@@ -3090,7 +3112,7 @@
       var h = e.target.closest('.ts-h');
       if (!h) return;
       var c = Number(h.getAttribute('data-c'));
-      if (e.target.closest('.ts-resize')) { e.preventDefault(); e.stopPropagation(); setLayout(cur(), { cols: colChange(c, { width: fitWidth(cur(), c) }) }); return; }
+      if (e.target.closest('.ts-resize')) { e.preventDefault(); e.stopPropagation(); if (phone()) return; setLayout(cur(), { cols: colChange(c, { width: fitWidth(cur(), c) }) }); return; }
       if (!canEdit()) return;
       renameColumn(c);
     });
@@ -3129,7 +3151,7 @@
     // when the row is one of them); a double-click there fits the row again.
     rowsOn('pointerdown', function (e) {
       var grip = e.target.closest('.ts-rresize');
-      if (!grip || e.button > 0) return;
+      if (!grip || e.button > 0 || phone()) return;
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
       var tab = cur(), i = Number(grip.closest('.ts-row').getAttribute('data-i')), y0 = e.clientY, h0 = rowH(tab, i);
       var ra = Math.min(sel.r, sel.r2), rb = Math.max(sel.r, sel.r2);
@@ -3424,6 +3446,19 @@
     while (!drawn && walker.nextNode()) { /* acceptNode decides */ }
     return !drawn;
   }
+  // The search row shown (the shell's ⋯ > Search this sheet) or put away
+  // again. Only a phone's sheet page hides it (CSS); elsewhere this focuses
+  // the box that is already there. The grid takes the room that is left.
+  function setFinding(on) {
+    var was = ui.root.classList.contains('is-finding');
+    ui.root.classList.toggle('is-finding', on);
+    if (was !== on && book) { layout(); renderBody(true); }
+    if (on) { ui.search.focus({ preventScroll: true }); ui.search.select(); }
+  }
+  // A note with nothing to show: no text and no picture, chart or control.
+  function noteEmpty(n) {
+    return !(n.textContent || '').trim() && !n.querySelector('img,svg,picture,video,audio,canvas,iframe,object,embed,input,select,textarea,table,hr');
+  }
   function setPage(on) {
     on = !!on;
     if (on === expand.page) return;
@@ -3435,15 +3470,22 @@
       // The title only: an <h1> inside the note is the note's (pageOk lets
       // no other through).
       var notInViewer = ':not([data-tdoc-provider] *):not(.sheet-note *)';
+      var note = Array.prototype.find.call(document.querySelectorAll('.sheet-note'), function (n) { return !n.closest('[data-tdoc-provider]'); });
+      // An empty note (<p class="sheet-note"><br></p>, as an edit that
+      // cleared its line leaves it) is not drawn: pinned on top it was a
+      // blank band of its padding and one empty line between the shell's
+      // bar and the sheet (36px, and the sheet's own 10px under it).
+      var blank = !!note && noteEmpty(note);
+      if (blank) note = null;
       expand.pageStyle = provider(document.createElement('style'));
       expand.pageStyle.textContent = '@media screen{'
         + 'html,body{overflow:hidden!important;overscroll-behavior:none}'
         + 'h1' + notInViewer + '{display:none!important}'
         + '.sheet-note:not([data-tdoc-provider] *){position:fixed!important;top:0!important;left:0!important;right:0!important;max-height:40vh;overflow:auto;box-sizing:border-box;'
         + 'margin:0!important;padding:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))!important;background:#fff}'
+        + (blank ? '.sheet-note:not([data-tdoc-provider] *){display:none!important}' : '')
         + '}';
       document.head.appendChild(expand.pageStyle);
-      var note = Array.prototype.find.call(document.querySelectorAll('.sheet-note'), function (n) { return !n.closest('[data-tdoc-provider]'); });
       // Set now (the first render fits it); again whenever the note's height changes.
       var place = function (redraw) {
         var top = note ? Math.ceil(note.getBoundingClientRect().height) : 0;
@@ -3472,7 +3514,9 @@
     var s = window.getSelection && window.getSelection();
     if (!s || !s.rangeCount || !s.isCollapsed) return;
     var n = s.focusNode, el = n && (n.nodeType === 1 ? n : n.parentElement);
-    if (!el || ui.root.contains(el) || el.closest('[data-tdoc-provider], .sheet-note')) return;
+    if (!el || ui.root.contains(el) || el.closest('[data-tdoc-provider]')) return;
+    var inNote = el.closest('.sheet-note');
+    if (inNote && !noteEmpty(inNote)) return;
     if (!el.isContentEditable) return;
     s.removeAllRanges();
   }
@@ -3529,6 +3573,7 @@
     var d = e.data;
     if (d.type === 'tdoc:mode') modeless = d.mode === 'edit' && d.modeless === true;
     if (!book) return;
+    if (d.type === 'tdoc:sheetSearch') { if (expand.page || !expand.embed) setFinding(true); return; }
     if (d.type === 'tdoc:mode') {
       // Edit mode chosen from the menu: its tools show now (the editor marks
       // <html> with the mode after this listener).

@@ -317,7 +317,9 @@ async function shot(page, name) {
       await page.getByRole('button', { name: /Discard/ }).click().catch(() => {});
     });
 
-    await test('a phone: Read shows values, Edit shows the formula bar', async () => {
+    // A phone views and comments only, in Edit too (Julie, 2026-12-15): it
+    // shows the computed values and no formula bar or editor.
+    await test('a phone: Read and Edit show values; no formula bar', async () => {
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await phone.addInitScript(() => { try { localStorage.setItem('tdoc-save-notice-dismissed', '1'); } catch {} });
       const p = await phone.newPage();
@@ -329,15 +331,13 @@ async function shot(page, name) {
       await shot(p, 'formulas-read-phone');
       await chooseMode(p, 'Edit');
       await frameMode(frame, 'edit');
-      // Once the editor's bar is in and the layout settled.
-      await frame.waitForFunction(() => !document.querySelector('.ts-add-row').hidden);
       await p.waitForTimeout(300);
+      await p.keyboard.press('Escape').catch(() => {});
       await cell(3, 3, p).tap();
-      await frame.waitForFunction(() => !document.querySelector('.ts-fx').hidden, null, { timeout: 5000 }).catch(async (e) => {
-        throw new Error(`no formula bar: ${JSON.stringify(await frame.evaluate(() => ({ sel: window.__tdocSheets.selection(), mode: document.documentElement.getAttribute('data-tdoc-interaction-mode') })))}`);
-      });
-      const box = await frame.evaluate(() => { const r = document.querySelector('.ts-fx').getBoundingClientRect(); return { w: r.width, right: r.right, vw: innerWidth }; });
-      assert(box.right <= box.vw + 1, `formula bar fits: ${JSON.stringify(box)}`);
+      await p.waitForTimeout(500);
+      const st = await frame.evaluate(() => ({ fx: !!document.querySelector('.ts-fx') && !document.querySelector('.ts-fx').hidden && document.querySelector('.ts-fx').getClientRects().length > 0, editor: !!document.querySelector('.ts-editor'), addRow: !!document.querySelector('.ts-add-row') && document.querySelector('.ts-add-row').getClientRects().length > 0 }));
+      assert(!st.fx && !st.editor && !st.addRow, `a phone edits nothing: ${JSON.stringify(st)}`);
+      assert(await shown(frame, 0, 3, 3) === '65.5', 'still the computed value');
       await shot(p, 'formulas-edit-phone');
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert(overflow <= 1, `no sideways page scroll: ${overflow}`);

@@ -21,6 +21,7 @@ import {
   History,
   MessageSquareText,
   Share2,
+  Search,
   Sheet,
   Star,
   Table2,
@@ -400,6 +401,10 @@ export function DocumentOverflowActions({
   // The star, as a row on a phone (≤480px), where the bar keeps only the
   // title and two buttons: { starred, onToggle }; null without a star.
   star = null,
+  // "Search this sheet" on a phone (≤640px), where a sheet doc's page shows
+  // the bar and the grid only: the sheet's search row opens on it. null
+  // hides it (not a sheet doc).
+  onSheetSearch = null,
   onRename = null,
   edited = '',
   readOnly = false,
@@ -416,6 +421,14 @@ export function DocumentOverflowActions({
             <Pencil size={15} /> Rename
           </AppMenuItem>
           <AppMenuSeparator />
+        </>
+      ) : null}
+      {onSheetSearch ? (
+        <>
+          <AppMenuItem className="tdoc-action-menu-item tdoc-sheet-phone-only" data-action="sheet-search" onClick={onSheetSearch}>
+            <Search size={15} /> Search this sheet
+          </AppMenuItem>
+          <AppMenuSeparator className="tdoc-sheet-phone-only" />
         </>
       ) : null}
       {readOnly ? (
