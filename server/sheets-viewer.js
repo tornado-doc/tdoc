@@ -2527,9 +2527,30 @@
       else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitEdit(); move(e.shiftKey ? -1 : 1, 0); }
       else if (e.key === 'Tab') { e.preventDefault(); commitEdit(); move(0, e.shiftKey ? -1 : 1); }
       else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+      else if (!e.isComposing && caretKey(input, e)) e.preventDefault();
     });
     input.addEventListener('blur', function () { if (editor && editor.input === input) commitEdit(); });
     ['input', 'beforeinput', 'paste', 'copy', 'cut', 'keyup'].forEach(function (t) { input.addEventListener(t, function (e) { e.stopPropagation(); }); });
+  }
+  // Home / End / PageUp / PageDown in the cell's editor move its caret (Shift
+  // extends the selection), as in any text box. Left to the browser they
+  // scroll instead on a Mac (End is "scroll to the end"), and PageUp /
+  // PageDown everywhere when the box has nothing to scroll: the grid
+  // scrolls, and a scroll of the grid closes the editor. Home / End go to
+  // the line's start / end, with ⌘/Ctrl the text's; PageUp / PageDown the
+  // text's.
+  function caretKey(input, e) {
+    var k = e.key, v = input.value;
+    if (k !== 'Home' && k !== 'End' && k !== 'PageUp' && k !== 'PageDown') return false;
+    if (e.altKey) return false;
+    var back = input.selectionDirection === 'backward';
+    var anchor = back ? input.selectionEnd : input.selectionStart, focus = back ? input.selectionStart : input.selectionEnd;
+    var whole = k === 'PageUp' || k === 'PageDown' || e.metaKey || e.ctrlKey, start = k === 'Home' || k === 'PageUp';
+    var to = whole ? (start ? 0 : v.length) : start ? (focus > 0 ? v.lastIndexOf('\n', focus - 1) + 1 : 0) : (v.indexOf('\n', focus) < 0 ? v.length : v.indexOf('\n', focus));
+    if (!e.shiftKey) input.setSelectionRange(to, to);
+    else if (to < anchor) input.setSelectionRange(to, anchor, 'backward');
+    else input.setSelectionRange(anchor, to, 'forward');
+    return true;
   }
   function commitEdit() {
     if (!editor) return;
