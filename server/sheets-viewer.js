@@ -2546,7 +2546,7 @@
     var back = input.selectionDirection === 'backward';
     var anchor = back ? input.selectionEnd : input.selectionStart, focus = back ? input.selectionStart : input.selectionEnd;
     var whole = k === 'PageUp' || k === 'PageDown' || e.metaKey || e.ctrlKey, start = k === 'Home' || k === 'PageUp';
-    var to = whole ? (start ? 0 : v.length) : start ? v.lastIndexOf('\n', focus - 1) + 1 : (v.indexOf('\n', focus) < 0 ? v.length : v.indexOf('\n', focus));
+    var to = whole ? (start ? 0 : v.length) : start ? (focus > 0 ? v.lastIndexOf('\n', focus - 1) + 1 : 0) : (v.indexOf('\n', focus) < 0 ? v.length : v.indexOf('\n', focus));
     if (!e.shiftKey) input.setSelectionRange(to, to);
     else if (to < anchor) input.setSelectionRange(to, anchor, 'backward');
     else input.setSelectionRange(anchor, to, 'forward');
