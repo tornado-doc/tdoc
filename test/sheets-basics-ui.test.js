@@ -18,6 +18,9 @@
 //     a multi-line cell pasted from Excel / Sheets keeps its breaks; saved as <br>
 //   - fill down (⌘/Ctrl+D), ⌘/Ctrl+arrow to the data's edge, Shift+Space /
 //     header click select a row / column, Esc cancels an edit
+//   - while a cell is being edited, Home / End (Shift to select, ⌘/Ctrl for
+//     the whole text) and PageUp / PageDown move the caret in its text and
+//     keep the editor open; End moves in the grid only when not editing
 //   - a phone: modes, a touch drag resizes a column in Read mode (grid and
 //     flat view), saved the same way
 //   - 10,000 rows with a wrapped column: wrap applies and scrolls in budget
@@ -68,7 +71,7 @@ async function shot(page, name) {
   const sheet = (rows = 30) => M.sheetDocumentHtml({ title: 'Basics', sheets: [{ name: 'Tasks', columns: [
     { name: 'Task', type: 'text' }, { name: 'Notes', type: 'text' }, { name: 'Points', type: 'number' }, { name: 'Status', type: 'tags' },
   ], rows: Array.from({ length: rows }, (_, k) => ({ id: `r${k + 1}`, cells: [k === 5 ? '' : `Task ${k + 1}`, k % 3 === 0 ? LONG : `note ${k + 1}`, String(k * 3), [k % 2 ? 'open' : 'done']] })) }] });
-  for (const slug of ['modes', 'resize', 'resize-edit', 'rows', 'wrap', 'lines', 'keys', 'phone']) writeDoc(slug, sheet());
+  for (const slug of ['modes', 'resize', 'resize-edit', 'rows', 'wrap', 'lines', 'keys', 'caret', 'phone']) writeDoc(slug, sheet());
   // A small sheet in a prose doc: the flat view in Read and Comment mode.
   const prose = (cols) => `<!doctype html><html><head><meta charset="utf-8"><title>Prose</title></head><body><main><h1>Runs</h1><p>One.</p><p>Two.</p><p>Three.</p>${M.tableHtml({ name: 'Runs', columns: cols.map((name) => ({ name, type: 'text' })), rows: Array.from({ length: 6 }, (_, k) => ({ id: `r${k + 1}`, cells: cols.map((n) => `${n} ${k + 1}`) })) })}<p>After.</p></main></body></html>`;
   writeDoc('flat', prose(['Run', 'Notes', 'Owner', 'State', 'Result']));
@@ -544,6 +547,62 @@ async function shot(page, name) {
       await page.keyboard.press(`${MOD}+z`);
       await frame.waitForFunction(() => document.querySelector('tr[data-row="r2"] td:nth-child(2)').textContent === 'note 2');
       await page.getByRole('button', { name: /Discard/ }).click().catch(() => {});
+    });
+
+    await test('editing a cell: Home / End / PageUp / PageDown move the caret, the editor stays open; End navigates only when not editing', async () => {
+      const frame = await open('caret');
+      const f = frameLoc();
+      await chooseMode(page, 'Edit');
+      await frameMode(frame, 'edit');
+      await f.locator('.ts-row[data-i="1"] .ts-c[data-c="0"]').click();
+      await page.keyboard.press('Enter');
+      await f.locator('.ts-editor').waitFor();
+      // What the browser does with a key the page leaves alone: Chrome on a
+      // Mac scrolls on Home / End ("scroll to the end of the document"), and
+      // any browser on PageUp / PageDown when the box cannot scroll. The
+      // headless browser does not, so this stands in for it: such a key
+      // scrolls the grid, which is what closed the editor.
+      await frame.evaluate(() => {
+        const input = document.querySelector('.ts-editor');
+        window.__caretKeys = [];
+        input.addEventListener('keydown', (e) => {
+          if (!['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) return;
+          window.__caretKeys.push(e.key + (e.defaultPrevented ? '' : ' (left to the browser)'));
+          if (!e.defaultPrevented) document.querySelector('.ts-grid').scrollTop += 60;
+        });
+        input.setSelectionRange(2, 2);
+      });
+      const state = () => frame.evaluate(() => { const i = document.querySelector('.ts-editor'); return i ? { open: true, value: i.value, s: [i.selectionStart, i.selectionEnd], dir: i.selectionDirection } : { open: false, keys: window.__caretKeys }; });
+      const expectCaret = async (key, a, b) => {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(400); // the grid's scroll closes the editor a moment later
+        const st = await state();
+        assert(st.open, `${key} closed the editor: ${JSON.stringify(st)}`);
+        assert(st.s[0] === a && st.s[1] === b, `${key}: caret ${JSON.stringify(st.s)}, want [${a},${b}]`);
+      };
+      // "Task 2": six characters.
+      await expectCaret('End', 6, 6);
+      await expectCaret('Shift+Home', 0, 6);
+      await expectCaret('Home', 0, 0);
+      await expectCaret('Shift+End', 0, 6);
+      await expectCaret('PageUp', 0, 0);
+      await expectCaret('PageDown', 6, 6);
+      await expectCaret('Shift+PageUp', 0, 6);
+      await expectCaret(`${MOD}+ArrowLeft`, 0, 0);
+      await expectCaret(`${MOD}+ArrowRight`, 6, 6);
+      // Several lines: Home / End the line's, ⌘/Ctrl+Home / End the text's.
+      await frame.evaluate(() => { const i = document.querySelector('.ts-editor'); i.value = 'one\ntwo\nsix'; i.setSelectionRange(5, 5); });
+      await expectCaret('Home', 4, 4);
+      await expectCaret('End', 7, 7);
+      await expectCaret(`${MOD}+End`, 11, 11);
+      await expectCaret(`${MOD}+Home`, 0, 0);
+      await page.keyboard.press('Escape');
+      assert(await frame.evaluate(() => document.querySelector('tr[data-row="r2"] td').textContent === 'Task 2'), 'nothing written');
+      // Not editing: End goes to the row's last column.
+      await f.locator('.ts-row[data-i="1"] .ts-c[data-c="0"]').click();
+      await page.keyboard.press('End');
+      const sel = await frame.evaluate(() => window.__tdocSheets.selection());
+      assert(sel.r === 1 && sel.c === 3 && !(await state()).open, `End in the grid: ${JSON.stringify(sel)}`);
     });
 
     // ---- phone -------------------------------------------------------------
