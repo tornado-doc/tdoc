@@ -588,8 +588,16 @@ async function shot(page, name) {
       await expectCaret('PageUp', 0, 0);
       await expectCaret('PageDown', 6, 6);
       await expectCaret('Shift+PageUp', 0, 6);
-      await expectCaret(`${MOD}+ArrowLeft`, 0, 0);
-      await expectCaret(`${MOD}+ArrowRight`, 6, 6);
+      // ⌘/Ctrl+arrows are the browser's own caret moves (a Mac's ⌘ to the
+      // line's end, Ctrl elsewhere a word): the caret moves, the editor stays.
+      await page.keyboard.press(`${MOD}+ArrowLeft`);
+      let st = await state();
+      assert(st.open && st.s[0] < 6 && st.s[0] === st.s[1], `${MOD}+ArrowLeft: ${JSON.stringify(st)}`);
+      const was = st.s[0];
+      await page.keyboard.press(`${MOD}+ArrowRight`);
+      await page.waitForTimeout(400);
+      st = await state();
+      assert(st.open && st.s[0] > was && st.s[0] === st.s[1], `${MOD}+ArrowRight: ${JSON.stringify(st)}`);
       // Several lines: Home / End the line's, ⌘/Ctrl+Home / End the text's.
       await frame.evaluate(() => { const i = document.querySelector('.ts-editor'); i.value = 'one\ntwo\nsix'; i.setSelectionRange(5, 5); });
       await expectCaret('Home', 4, 4);
