@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, DatabaseBackup, FileText, Globe, MessageSquareText, RefreshCw, ServerCog, SlidersHorizontal, UsersRound } from 'lucide-react';
 import { AppDialog } from '../ui/dialog.jsx';
 import { AppButton } from '../ui/button.jsx';
@@ -150,10 +150,14 @@ export function TeamCommentsPane({ team, pageSize = 25, sources = false, initial
 // With `sources` it also loads a page at a time, newest first (the worker's
 // commentFeedPage); what is older than `through` waits, so that rows do not
 // move as more load. Filters look in the comments loaded.
+// What is loaded is kept on the feed (`feed.current`), with the people and
+// docs the filters offer, each added to as a page comes: a page costs its own
+// rows, not every row loaded so far again. `rev` says something was added.
 const FEED_PAGES = 4;
 const time = (created) => Date.parse(created) || 0;
+const EMPTY_ITEMS = new Map();
 export function CommentsPane({ scopeKey, scopeName, load, pageSize = 25, sources = false, initialDoc = '', id = 'pane-team-comments' }) {
-  const [items, setItems] = useState([]);
+  const [rev, setRev] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadedDocs, setLoadedDocs] = useState(0);
   const [totalDocs, setTotalDocs] = useState(0);
@@ -167,25 +171,29 @@ export function CommentsPane({ scopeKey, scopeName, load, pageSize = 25, sources
   const [since, setSince] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
-  // Where the feed is: { items, next, through, missed }; null once left.
+  // Where the feed is: { items, people, docs, next, through, missed }; null once left.
   const feed = useRef(null);
   const [more, setMore] = useState(false);
   // The doc the Doc filter loaded whole (a Sites row's name).
   const [wholeDoc, setWholeDoc] = useState('');
 
   const add = (at, page) => {
-    for (const item of page.items || []) at.items.set(`${item.slug}:${item.id}`, item);
-    setItems([...at.items.values()]);
+    for (const item of page.items || []) {
+      at.items.set(`${item.slug}:${item.id}`, item);
+      if (item.author?.key) at.people.set(item.author.key, item.author.name || item.author.key);
+      if (item.slug) at.docs.set(item.slug, sources ? commentSourceLabel(item) : item.title || item.slug);
+    }
+    setRev((n) => n + 1);
   };
   // Pages until `enough()`, at most `pages` of them (by offset: all).
   const loadPages = async (at, pages, enough) => {
     for (let n = 0; n < pages && at.next !== null && !enough(); n += sources ? 1 : 0) {
       const got = await load(at.next);
       if (feed.current !== at) return;
-      add(at, got);
       at.next = got.next == null ? null : typeof got.next === 'string' ? { cursor: got.next } : Number(got.next);
       if (got.through && (!at.through || time(got.through) < time(at.through))) at.through = got.through;
       at.missed = at.missed || !!got.missed;
+      add(at, got);
       setLoadedDocs((n) => n + Number(got.docs_scanned || 0));
       setTotalDocs(Number(got.docs_total || 0));
       setMore(at.next !== null);
@@ -205,9 +213,9 @@ export function CommentsPane({ scopeKey, scopeName, load, pageSize = 25, sources
 
   useEffect(() => {
     const start = sources ? {} : 0;
-    const at = { items: new Map(), next: start, through: '', missed: false };
+    const at = { items: new Map(), people: new Map(), docs: new Map(), next: start, through: '', missed: false };
     feed.current = at;
-    setItems([]);
+    setRev((n) => n + 1);
     setLoadedDocs(0);
     setTotalDocs(0);
     setMore(false);
@@ -231,14 +239,16 @@ export function CommentsPane({ scopeKey, scopeName, load, pageSize = 25, sources
   };
 
   const isSite = (item) => item.source === 'site';
-  const people = new Map();
-  const docs = new Map();
-  for (const item of items) {
-    if (item.author?.key) people.set(item.author.key, item.author.name || item.author.key);
-    if (item.slug) docs.set(item.slug, sources ? commentSourceLabel(item) : item.title || item.slug);
-  }
-  // A site chosen from Sites before its comments have loaded still names it.
-  if (doc && !docs.has(doc)) docs.set(doc, doc);
+  const loaded = feed.current;
+  const items = loaded ? loaded.items : EMPTY_ITEMS;
+  const byLabel = (a, b) => a[1].localeCompare(b[1]);
+  const personOptions = useMemo(() => (loaded ? [...loaded.people] : []).sort(byLabel).map(([value, label]) => ({ value, label })), [rev, loaded]);
+  const docOptions = useMemo(() => {
+    const docs = new Map(loaded ? loaded.docs : []);
+    // A site chosen from Sites before its comments have loaded still names it.
+    if (doc && !docs.has(doc)) docs.set(doc, doc);
+    return [...docs].sort(byLabel).map(([value, label]) => ({ value, label }));
+  }, [rev, loaded, doc]);
   const sinceMs = since ? Date.parse(`${since}T00:00:00`) : 0;
   const advancedCount = [replyState !== 'all', authorKind !== 'all', !!person, !!doc, !!since, sources && from !== 'all'].filter(Boolean).length;
   const clearAdvanced = () => {
@@ -261,14 +271,14 @@ export function CommentsPane({ scopeKey, scopeName, load, pageSize = 25, sources
     .sort((a, b) => (sources && time(b.created) - time(a.created)) || String(b.created).localeCompare(String(a.created)));
   // Not those older than what is left to load; a doc's come together.
   const rowsShown = (at) => matching([...at.items.values()].filter((item) => !sources || doc || at.next === null || !at.through || time(item.created) >= time(at.through)));
-  const shown = feed.current ? rowsShown(feed.current) : [];
+  const shown = useMemo(() => (loaded ? rowsShown(loaded) : []), [rev, loaded, status, replyState, authorKind, person, doc, from, since, more]);
   const safePageSize = Math.max(1, Number(pageSize) || 25);
   const pageCount = Math.max(1, Math.ceil(shown.length / safePageSize));
   const visiblePage = Math.min(page, pageCount);
   const pageStart = (visiblePage - 1) * safePageSize;
   const visible = page * safePageSize;
   const pageItems = sources ? shown.slice(0, visible) : shown.slice(pageStart, pageStart + safePageSize);
-  const partial = sources && more && !(doc && (doc === wholeDoc || items.some((item) => item.slug === doc)));
+  const partial = sources && more && !(doc && (doc === wholeDoc || (loaded && loaded.docs.has(doc))));
 
   useEffect(() => { setPage(1); }, [status, replyState, authorKind, person, doc, since, from, scopeKey]);
 
@@ -354,7 +364,7 @@ export function CommentsPane({ scopeKey, scopeName, load, pageSize = 25, sources
               onChange={setPerson}
               options={[
                 { value: '', label: 'All people' },
-                ...[...people].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label })),
+                ...personOptions,
               ]}
             />
           </label>
@@ -366,7 +376,7 @@ export function CommentsPane({ scopeKey, scopeName, load, pageSize = 25, sources
               onChange={setDoc}
               options={[
                 { value: '', label: sources ? 'All docs and sites' : 'All docs' },
-                ...[...docs].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label })),
+                ...docOptions,
               ]}
             />
           </label>
@@ -382,7 +392,7 @@ export function CommentsPane({ scopeKey, scopeName, load, pageSize = 25, sources
       {!loading && !error && !shown.length ? (
         <div className="empty">
           <MessageSquareText size={22} aria-hidden="true" />
-          <p>{partial ? 'Nothing matches in the comments loaded so far.' : items.length ? 'No comments match these filters.' : `No comments in ${scopeName} yet.`}</p>
+          <p>{partial ? 'Nothing matches in the comments loaded so far.' : items.size ? 'No comments match these filters.' : `No comments in ${scopeName} yet.`}</p>
         </div>
       ) : null}
       <div className="tm-comment-list">

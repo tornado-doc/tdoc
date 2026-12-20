@@ -264,6 +264,88 @@ async function startServer(worker, env) {
     await mine.context.close();
   });
 
+  // 200 comments (100 docs, two each, five people, one in ten resolved): the
+  // first opening asks for one page; each Load more for what it shows; the
+  // Person and Doc lists are exactly what has loaded, and grow with it; a
+  // filter shows exactly the loaded comments it matches, newest first.
+  await t('200 comments: one request to open, more on demand, filters exact', async () => {
+    const env = makeEnv(mod.CommentsStore, { GITHUB_CLIENT_ID: 'test-client', TDOC_EMAIL_ALIAS_SECRET: 'x' });
+    await env.META.put('hosted-account:julie', JSON.stringify({ account_id: 'acct-julie', github_login: 'julie', created: at(0) }));
+    await env.META.put(`session:${JULIE}`, JSON.stringify({ login: 'julie', account_id: 'acct-julie', name: 'Julie', avatar_url: '', created: new Date().toISOString() }));
+    for (let i = 0; i < 100; i++) {
+      const slug = `q${String(i).padStart(3, '0')}`;
+      await env.META.put(`meta:${slug}`, JSON.stringify({ title: `Note ${slug}`, slug, created: at(0), versions: [{ n: 1, created: at(0) }], hosted: { account_id: 'acct-julie', github_login: 'julie' }, access: { visibility: 'private', commenting: 'signed_in', history_visibility: 'owner', allowed_users: [] } }));
+      await env.META.put(`comments:${slug}`, JSON.stringify([0, 1].map((k) => ({ id: `${slug}c${k}`, text: `${slug} comment ${k}`, created: at(((i * 31) % 100) * 10 + k), version: 1, ...(i % 10 === 0 && !k ? { status: 'applied', resolved: true } : {}), author: { login: `who${(i + k) % 5}`, name: `Who ${(i + k) % 5}` } }))));
+    }
+    const s = await startServer(worker, env);
+    // Until every doc's time is known (the first openings learn them).
+    for (let n = 0; n < 4; n++) { const x = await open('/me?view=comments', { to: s.base }); await more(x.page).waitFor(); await x.page.waitForTimeout(200); await x.context.close(); }
+    // What the pane was sent, every page of it (read before comparing).
+    const loaded = new Map();
+    const reading = [];
+    const { context, page, asked } = await open('/me?view=comments', { to: s.base, before: (p) => p.on('response', (r) => {
+      if (/\/api\/me\/comments\?/.test(r.url())) reading.push(r.json().then((body) => { for (const item of body.items || []) loaded.set(`${item.slug}:${item.id}`, item); }, () => {}));
+    }) });
+    await more(page).waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(asked.length, 1, `first opening: ${asked.join()}`);
+    await Promise.all(reading);
+    assert.ok(loaded.size > 0 && loaded.size < 200, `one page, not all: ${loaded.size}`);
+    const options = async (name) => {
+      await page.getByRole('button', { name: /^Filters/ }).click();
+      await page.getByRole('combobox', { name }).click();
+      await page.getByRole('option').first().waitFor();
+      const got = (await page.getByRole('option').allTextContents()).map((x) => x.trim());
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'Done' }).click();
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+      return got;
+    };
+    const expectLists = async () => {
+      await Promise.all(reading);
+      const items = [...loaded.values()];
+      assert.deepEqual(await options('Comment author'), ['All people', ...[...new Set(items.map((x) => x.author.name))].sort()]);
+      assert.deepEqual(await options('Comment doc or site'), ['All docs and sites', ...[...new Set(items.map((x) => x.title))].sort()]);
+    };
+    await expectLists();
+    // Load more: a request only when what is loaded runs out, never all at once.
+    let clicks = 0;
+    for (; clicks < 30 && await more(page).count(); clicks++) {
+      const had = (await texts(page)).length;
+      const before = asked.length;
+      await more(page).click();
+      await page.waitForFunction((x) => document.querySelectorAll('.tm-comment-text').length > x || !document.querySelector('.tm-comment-more'), had);
+      assert.ok(asked.length - before <= 2, `one Load more: ${asked.length - before} requests`);
+      if (clicks === 1) await expectLists();
+    }
+    await Promise.all(reading);
+    assert.equal(loaded.size, 200);
+    assert.equal((await texts(page)).length, 190, 'every unresolved comment');
+    assert.ok(asked.length <= 10, `all 200: ${asked.length} requests (${clicks} Load more)`);
+    console.log(`    200 comments: 1 request to open, ${asked.length} for all of them (${clicks} Load more)`);
+    await expectLists();
+    // Filters: exactly what matches, newest first.
+    const newest = (rows) => rows.sort((a, b) => Date.parse(b.created) - Date.parse(a.created)).map((x) => x.text);
+    const pick = async (name, option) => {
+      await page.getByRole('button', { name: /^Filters/ }).click();
+      await page.getByRole('combobox', { name }).click();
+      await page.getByRole('option', { name: option, exact: true }).click();
+      await page.getByRole('button', { name: 'Done' }).click();
+    };
+    await pick('Comment author', 'Who 2');
+    assert.deepEqual(await texts(page), newest([...loaded.values()].filter((x) => x.author.name === 'Who 2' && !x.resolved)).slice(0, 25));
+    await page.getByRole('combobox', { name: 'Comment status' }).click();
+    await page.getByRole('option', { name: 'Resolved', exact: true }).click();
+    assert.deepEqual(await texts(page), newest([...loaded.values()].filter((x) => x.author.name === 'Who 2' && x.resolved)));
+    await pick('Comment doc or site', 'Note q020');
+    assert.deepEqual(await texts(page), newest([...loaded.values()].filter((x) => x.author.name === 'Who 2' && x.resolved && x.slug === 'q020')));
+    const done = asked.length;
+    await page.waitForTimeout(300);
+    assert.equal(asked.length, done, 'filters ask for nothing more once all is loaded');
+    await context.close();
+    s.server.close();
+  });
+
   await browser.close();
   server.close();
   console.log(failed ? `\nFAIL — ${failed} failed` : '\nPASS');
