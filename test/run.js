@@ -349,7 +349,7 @@ const BROWSER = [
   'document-move-ui.test.js', // open doc overflow: move to personal/another team, desktop + phone
   'share-access-ui.test.js', // Share panel: specific people / anyone with the link / public, sign-in switch, desktop + phone
   'team-comments-ui.test.js', // team-wide comments: filters, exact deep links, bounded pagination, phone layout
-  'comments-paging-ui.test.js', // Comments opens with one page, Load more, rows stay put, filters say they look in what is loaded, a failed page, leaving stops loading, flag off as before; desktop + phone
+  'comments-paging-ui.test.js', // Comments opens with one page (200 comments: 1 request, filter lists exactly what loaded), Load more, rows stay put, filters say they look in what is loaded, a failed page, leaving stops loading, flag off as before; desktop + phone
   'comments-sites-ui.test.js', // commentsSitesTabs: one Comments list (docs + sites, From filter), Sites tab (Settings inline, test sites folded), empty discovery block, phone, flag off unchanged
   'team-backup-ui.test.js', // customer-owned backup setup, health, resync/off, phone layout
   'delete-account-ui.test.js', // Settings → Delete account: danger card, type-to-confirm, blockers with links, server refusal in place, desktop + phone
