@@ -78,7 +78,7 @@
   function lineBreakWanted(event, node, root) {
     if (event.key !== 'Enter') return false;
     var el = node && node.nodeType === 1 ? node : (node && node.parentNode);
-    if (!el || !el.closest || el.closest('pre,code')) return false;
+    if (!el || !el.closest || el.closest('pre')) return false;
     if (event.shiftKey) return true;
     var cell = closestCell(node, root);
     if (!cell) return false;
@@ -86,24 +86,57 @@
     return !(li && cell.contains(li));
   }
 
-  function insertLineBreak(range) {
-    var done = false;
-    try { done = document.execCommand('insertLineBreak', false, null); } catch (e) { done = false; }
-    if (done) return;
-    // No insertLineBreak (Firefox): put the <br> in by hand. A <br> that
-    // ends its block shows no line, so the caret's line gets a second one.
-    range.deleteContents();
-    var br = document.createElement('br');
-    range.insertNode(br);
-    var next = br.nextSibling;
-    while (next && next.nodeType === 3 && !next.data.length) next = next.nextSibling;
-    if (!next) br.parentNode.appendChild(document.createElement('br'));
+  // Is the caret at the end of its line's block (the cell, or the paragraph
+  // or item in it)? Nothing visible after it: no text, no <br>, no image.
+  // There a lone <br> shows no new line, so a second one holds the caret's.
+  function atBlockEnd(range, root) {
+    var node = range.endContainer;
+    var block = closestBlock(node, root) || closestCell(node, root) || root;
+    var rest = document.createRange();
+    rest.selectNodeContents(block);
+    rest.setStart(range.endContainer, range.endOffset);
+    var tail = document.createElement('div');
+    tail.appendChild(rest.cloneContents());
+    if (String(tail.textContent || '').replace(/\u200B/g, '').length) return false;
+    return !tail.querySelector('br,img,svg,canvas,video,audio,iframe,hr,input,[contenteditable="false"]');
+  }
+
+  function caretAfter(node) {
     var after = document.createRange();
-    after.setStartAfter(br);
+    after.setStartAfter(node);
     after.collapse(true);
     var sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(after);
+  }
+
+  function insertLineBreak(range, root) {
+    var tried = false;
+    try { tried = document.execCommand('insertLineBreak', false, null); } catch (e) { tried = false; }
+    if (tried) return;
+    // No insertLineBreak (Firefox): an undoable insertHTML first, then the
+    // DOM by hand as the last resort.
+    var atEnd = atBlockEnd(range, root);
+    var marker = 'tdoc-br-' + Math.random().toString(36).slice(2);
+    try { tried = document.execCommand('insertHTML', false, '<br data-tdoc-br="' + marker + '">'); } catch (e) { tried = false; }
+    var br = tried ? root.querySelector('br[data-tdoc-br="' + marker + '"]') : null;
+    if (br) {
+      br.removeAttribute('data-tdoc-br');
+    } else if (tried) {
+      // Inserted, but the marker did not survive: the <br> is just before
+      // the caret, if anywhere.
+      var sel = window.getSelection();
+      var at = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+      var prev = at && (at.startContainer.nodeType === 1 ? at.startContainer.childNodes[at.startOffset - 1] : at.startOffset === 0 ? at.startContainer.previousSibling : null);
+      if (!prev || prev.nodeName !== 'BR') return;
+      br = prev;
+    } else {
+      range.deleteContents();
+      br = document.createElement('br');
+      range.insertNode(br);
+    }
+    if (atEnd) br.parentNode.insertBefore(document.createElement('br'), br.nextSibling);
+    caretAfter(br);
   }
 
   function isAtomic(node, atomicSelector) {
@@ -264,8 +297,15 @@
       if (range && ctx.root.contains(start) && !isAtomic(start, ctx.atomicSelector)
           && closestCell(start, ctx.root) === closestCell(range.endContainer, ctx.root)
           && lineBreakWanted(event, start, ctx.root)) {
+        // A selection that holds an atomic block (an image, a diagram) is
+        // left to the browser: the break must never delete across one.
+        if (!range.collapsed) {
+          var picked = document.createElement('div');
+          picked.appendChild(range.cloneContents());
+          if (picked.querySelector(ctx.atomicSelector + ',[contenteditable="false"]')) return false;
+        }
         event.preventDefault();
-        insertLineBreak(range);
+        insertLineBreak(range, ctx.root);
         return true;
       }
     }
@@ -311,6 +351,7 @@
     applyAfterInput: applyAfterInput,
     applyKeydown: applyKeydown,
     lineBreakWanted: lineBreakWanted,
+    atBlockEnd: atBlockEnd,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.tdocEditMarkdown = api;

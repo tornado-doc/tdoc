@@ -76,7 +76,28 @@ t('outside a cell only Shift+Enter is a line break; Enter keeps making blocks', 
   assert.strictEqual(md.lineBreakWanted({ key: 'Enter', shiftKey: false }, text(li), main), false);
   assert.strictEqual(md.lineBreakWanted({ key: 'Enter', shiftKey: true }, text(p), main), true);
   assert.strictEqual(md.lineBreakWanted({ key: 'Enter', shiftKey: true }, text(li), main), true);
-  assert.strictEqual(md.lineBreakWanted({ key: 'Enter', shiftKey: true }, text(el('code', p)), main), false);
+  assert.strictEqual(md.lineBreakWanted({ key: 'Enter', shiftKey: true }, text(el('pre', main)), main), false);
+});
+
+t('inline code is text: a cell or Shift+Enter breaks the line there too', () => {
+  const main = el('main'), td = el('td', el('tr', el('table', main)));
+  assert.strictEqual(md.lineBreakWanted({ key: 'Enter', shiftKey: false }, text(el('code', td)), main), true);
+  assert.strictEqual(md.lineBreakWanted({ key: 'Enter', shiftKey: true }, text(el('code', el('p', main))), main), true);
+});
+
+t('IME composition (isComposing, keyCode 229) is left alone', () => {
+  const main = el('main'), td = el('td', el('tr', el('table', main)));
+  const node = text(td);
+  let prevented = 0, asked = 0;
+  const saved = global.window;
+  global.window = { getSelection: () => { asked++; return { rangeCount: 1, isCollapsed: true, getRangeAt: () => ({ startContainer: node, endContainer: node, collapsed: true }) }; } };
+  try {
+    const ctx = { root: main, atomicSelector: 'img' };
+    assert.strictEqual(md.applyKeydown({ key: 'Enter', isComposing: true, preventDefault: () => prevented++ }, ctx), false);
+    assert.strictEqual(asked, 0, 'a composing Enter read the selection');
+    assert.strictEqual(md.applyKeydown({ key: 'Enter', keyCode: 229, preventDefault: () => prevented++ }, ctx), false);
+    assert.strictEqual(prevented, 0, 'an IME Enter was taken from the browser');
+  } finally { global.window = saved; }
 });
 
 t('a cell outside the edit root is not a cell to the editor', () => {
