@@ -341,6 +341,125 @@ ${FILLER}
       await context.close();
     });
 
+    await test('Enter in a table cell is a line break (<br>), kept through publish and reload; Shift+Enter in a paragraph too; Enter still splits a paragraph', async () => {
+      reset();
+      const context = await newContext();
+      const { page, frame } = await openDoc(context);
+      await caretAtEnd(frame, '#cell-a');
+      await page.keyboard.type(' ① one');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('② two');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type('③ three');
+      const cell = await frame.evaluate(() => document.querySelector('#cell-a').innerHTML);
+      assert(/① one<br>② two<br>③ three/.test(cell), `the cell did not get line breaks: ${cell}`);
+      assert(await frame.evaluate(() => document.querySelectorAll('tbody tr').length) === 1, 'Enter added a row');
+      assert(await frame.evaluate(() => document.querySelector('#cell-a').querySelectorAll('div,p').length) === 0, 'Enter made blocks inside the cell');
+      // A cell whose text sits in a paragraph gets the same line break.
+      await frame.evaluate(() => { document.querySelector('#cell-b').innerHTML = '<p>Ana</p>'; });
+      await caretAtEnd(frame, '#cell-b p');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('Bea');
+      assert(await frame.evaluate(() => document.querySelector('#cell-b').innerHTML) === '<p>Ana<br>Bea</p>', 'Enter in a paragraph in a cell did not add a line break');
+      // A Markdown prefix typed in a cell stays text: it never reaches past
+      // the cell to the table (which "- " used to turn into a list).
+      await frame.evaluate(() => {
+        const th = document.querySelector('th').firstChild;
+        const range = document.createRange(); range.setStart(th, 0); range.collapse(true);
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+      });
+      await page.keyboard.type('- ');
+      assert(await frame.evaluate(() => !!document.querySelector('main table') && !document.querySelector('main ul') && document.querySelector('th').textContent.replace(/\s/g, ' ') === '- Area'), 'a "- " typed in a cell turned the table into a list');
+      await caretAtEnd(frame, '#second');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type('New line.');
+      assert(/<br>New line\./.test(await frame.evaluate(() => document.querySelector('#second').innerHTML)), 'Shift+Enter in a paragraph is not a line break');
+      const paragraphs = await frame.evaluate(() => document.querySelectorAll('main p').length);
+      await caretAtEnd(frame, '#third');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('Split.');
+      assert(await frame.evaluate(() => document.querySelectorAll('main p').length) === paragraphs + 1, 'Enter in a paragraph no longer makes a new paragraph');
+      await hide(page);
+      await until(() => latest() === 2, 5000);
+      const saved = versionHtml(latest());
+      assert(/① one<br>② two<br>③ three<\/td>/.test(saved), 'the line breaks in the cell were not published');
+      assert(/<br>New line\.<\/p>/.test(saved), 'the paragraph line break was not published');
+      await page.goto(`${base}/d/${slug}/v/${latest()}`, { waitUntil: 'networkidle' });
+      const reloaded = await (await page.locator('iframe.tdoc-doc-frame').elementHandle()).contentFrame();
+      await reloaded.waitForSelector('#cell-a');
+      const lines = await reloaded.evaluate(() => document.querySelector('#cell-a').innerText.split('\n').map((s) => s.trim()));
+      assert(JSON.stringify(lines) === JSON.stringify(['Reader ① one', '② two', '③ three']), `the cell does not render on three lines after reload: ${JSON.stringify(lines)}`);
+      assert(!page.errors.length, page.errors.join('\n'));
+      await context.close();
+    });
+
+    await test('line breaks in a cell: a list keeps new items, inline code gets a <br>, bold one <br> (two at the end of the cell), without insertLineBreak too; IME Enter untouched', async () => {
+      reset();
+      const context = await newContext();
+      const { page, frame } = await openDoc(context);
+      const cellHtml = () => frame.evaluate(() => document.querySelector('#cell-b').innerHTML);
+      // A list inside a cell: Enter is a new item.
+      await frame.evaluate(() => { document.querySelector('#cell-b').innerHTML = '<ul><li>One</li></ul>'; });
+      await caretAtEnd(frame, '#cell-b li');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('Two');
+      assert(await frame.evaluate(() => [...document.querySelectorAll('#cell-b li')].map((li) => li.textContent).join('|')) === 'One|Two', `Enter in a list in a cell did not add an item: ${await cellHtml()}`);
+      // Inline code in a cell is text: it gets the line break.
+      await frame.evaluate(() => { document.querySelector('#cell-b').innerHTML = 'run <code>npm test</code> now'; });
+      await caretAtEnd(frame, '#cell-b code');
+      await page.keyboard.press('Enter');
+      assert((await cellHtml()).split('<br>').length === 2, `Enter in inline code in a cell: ${await cellHtml()}`);
+      // Without insertLineBreak (Firefox), then without insertHTML too: at
+      // the end of bold with text after it, one <br>; at the very end of the
+      // cell, two (the second holds the caret's line), and typing lands on
+      // the new line.
+      const brs = (html) => html.split('<br>').length - 1;
+      for (const without of [['insertLineBreak'], ['insertLineBreak', 'insertHTML']]) {
+        const label = `without ${without.join(' + ')}`;
+        await frame.evaluate((names) => {
+          if (!document.__execCommand) document.__execCommand = document.execCommand.bind(document);
+          document.execCommand = (command, ...rest) => names.includes(command) ? false : document.__execCommand(command, ...rest);
+          document.querySelector('#cell-b').innerHTML = 'Ana <strong>bold</strong> tail';
+        }, without);
+        await caretAtEnd(frame, '#cell-b strong');
+        await page.keyboard.press('Enter');
+        assert(brs(await cellHtml()) === 1, `${label}, Enter at the end of bold with text after it: ${await cellHtml()}`);
+        assert(/bold.*<br>.*tail/.test(await cellHtml()), `${label}: the break is not between bold and tail: ${await cellHtml()}`);
+        await frame.evaluate(() => { document.querySelector('#cell-b').innerHTML = 'Ana <strong>bold</strong>'; });
+        await caretAtEnd(frame, '#cell-b strong');
+        await page.keyboard.press('Enter');
+        assert(brs(await cellHtml()) === 2 && (await cellHtml()).replace(/<\/?strong>/g, '') === 'Ana bold<br><br>', `${label}, Enter at the end of the cell: ${await cellHtml()}`);
+        await page.keyboard.type('next');
+        const typed = await frame.evaluate(() => document.querySelector('#cell-b').innerText.split('\n').filter(Boolean));
+        assert(JSON.stringify(typed) === JSON.stringify(['Ana bold', 'next']), `${label}, typing after the break: ${await cellHtml()}`);
+      }
+      await frame.evaluate(() => { document.execCommand = document.__execCommand; });
+      // An IME's Enter (composing) is the IME's: not taken.
+      const taken = await frame.evaluate(() => {
+        const cell = document.querySelector('#cell-a');
+        const range = document.createRange(); range.selectNodeContents(cell); range.collapse(false);
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+        const composing = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+        const ime = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true });
+        cell.dispatchEvent(composing); cell.dispatchEvent(ime);
+        return [composing.defaultPrevented, ime.defaultPrevented, cell.innerHTML];
+      });
+      assert(!taken[0] && !taken[1] && taken[2] === 'Reader', `an IME Enter was taken: ${JSON.stringify(taken)}`);
+      // A selection holding an atomic block is left to the browser.
+      await frame.evaluate(() => { document.querySelector('#cell-b').innerHTML = 'a<img alt="x" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">b'; });
+      const atomic = await frame.evaluate(() => {
+        const cell = document.querySelector('#cell-b');
+        const range = document.createRange(); range.setStart(cell.firstChild, 0); range.setEnd(cell.lastChild, 1);
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+        const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        cell.dispatchEvent(enter);
+        return enter.defaultPrevented;
+      });
+      assert(!atomic, 'Enter over a selection holding an image was taken over');
+      assert(!page.errors.length, page.errors.join('\n'));
+      await context.close();
+    });
+
     await test('someone who may only comment cannot type; comments work as before', async () => {
       reset();
       const context = await newContext({ shell: { canEdit: false } });
