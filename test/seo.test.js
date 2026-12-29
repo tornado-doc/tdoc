@@ -335,7 +335,7 @@ function ldBlocks(page) {
     assert(ld['@type'] === 'SoftwareApplication' && ld.url === 'https://tdoc.dev/' && ld.offers && ld.offers.price === '0', JSON.stringify(ld));
     assert(ld.name === 'tdoc' && ld.alternateName === 'Tornado', `name ${ld.name} / ${ld.alternateName}`);
     assert(ld.isAccessibleForFree === true && /agpl-3\.0/.test(ld.license || ''), `free/license ${ld.isAccessibleForFree} ${ld.license}`);
-    assert(Array.isArray(ld.sameAs) && ld.sameAs.includes('https://github.com/tornado-doc/tdoc'), `sameAs ${JSON.stringify(ld.sameAs)}`);
+    assert(Array.isArray(ld.sameAs) && ld.sameAs.some((u) => u === 'https://github.com/tornado-doc/tdoc'), `sameAs ${JSON.stringify(ld.sameAs)}`);
     assert(/^Open-source AI docs/.test(ld.description || ''), `description ${ld.description}`);
     assert(home.text.includes('<title>tdoc: Open-source AI docs your agent writes</title>') || home.text.includes('og:title" content="tdoc: Open-source AI docs your agent writes"'), 'home title is not the tdoc title');
     assert(!ldBlocks((await call('/pricing')).text).length, '/pricing has JSON-LD');
