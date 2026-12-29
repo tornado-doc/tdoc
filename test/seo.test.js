@@ -89,6 +89,8 @@ function ldBlocks(page) {
   // The home page and one site page, Public as on tdoc.dev.
   await seed(env, 'tornado-doc', { title: 'Tornado' });
   await seed(env, 'tdoc-pricing', { title: 'Pricing' });
+  await seed(env, 'tdoc-open-source-ai-docs', { title: 'Open-source AI docs | tdoc' });
+  await seed(env, 'tdoc-vs-notion-ai', { title: 'tdoc vs Notion AI and Google Docs | tdoc' });
   // Listed: Public, chosen explicitly.
   await seed(env, 'alice-public', { owner: alice });
   await seed(env, 'bob-public', { owner: bob });
@@ -114,13 +116,13 @@ function ldBlocks(page) {
     assert((r.headers.get('content-type') || '').startsWith('application/xml'), r.headers.get('content-type'));
     assert(/^public, max-age=\d+$/.test(r.headers.get('cache-control') || ''), r.headers.get('cache-control'));
     assert(text.startsWith('<?xml version="1.0" encoding="UTF-8"?>') && text.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'), 'not a sitemap');
-    for (const loc of ['https://tdoc.dev/', 'https://tdoc.dev/pricing', 'https://tdoc.dev/feedback', 'https://tdoc.dev/d/alice-public', 'https://tdoc.dev/d/bob-public']) {
+    for (const loc of ['https://tdoc.dev/', 'https://tdoc.dev/pricing', 'https://tdoc.dev/open-source-ai-docs', 'https://tdoc.dev/vs-notion-ai', 'https://tdoc.dev/feedback', 'https://tdoc.dev/d/alice-public', 'https://tdoc.dev/d/bob-public']) {
       assert(text.includes(`<loc>${loc}</loc>`), `missing ${loc}`);
     }
     assert(text.includes(`<loc>https://tdoc.dev/d/alice-public</loc><lastmod>${C2}</lastmod>`), 'lastmod is the latest version');
     for (const slug of NEVER) assert(!text.includes(slug), `${slug} leaked into the sitemap`);
     // Site pages are listed by their address, never again as /d/<slug>.
-    assert(!text.includes('/d/tornado-doc') && !text.includes('/d/tdoc-pricing'), 'site page listed twice');
+    assert(!text.includes('/d/tornado-doc') && !text.includes('/d/tdoc-pricing') && !text.includes('/d/tdoc-open-source-ai-docs') && !text.includes('/d/tdoc-vs-notion-ai'), 'site page listed twice');
     // Site pages that were never published are not listed.
     assert(!text.includes('/privacy') && !text.includes('/templates') && !text.includes('/start'), 'unpublished site page listed');
   });
@@ -216,10 +218,10 @@ function ldBlocks(page) {
 
   await t('robots.txt: AI training crawlers read tdoc pages and official guides only', async () => {
     const { text } = await call('/robots.txt');
-    const official = ['/', '/pricing', '/templates', '/start', '/privacy', '/terms', '/feedback', '/llms.txt', '/llms-full.txt', '/SKILL.md', '/sitemap.xml',
+    const official = ['/', '/pricing', '/templates', '/start', '/privacy', '/terms', '/feedback', '/open-source-ai-docs', '/vs-notion-ai', '/d/tdoc-vs-notion-ai', '/llms.txt', '/llms-full.txt', '/SKILL.md', '/sitemap.xml',
       '/d/connect-chatgpt', '/d/connect-chatgpt/v/3', '/d/connect-chatgpt/raw', '/d/tornado-doc/v/46/widget/x', '/d/tdoc-pricing', '/d/tdoc-sys-default/v/1', '/d/d-hctqbnme'];
     const userContent = ['/d/alice-public', '/d/alice-public/raw', '/d/connect-chatgpt-copy', '/d/tdoc-pricingx', '/@julie', '/@alice-writes', '/t/team-x', '/api/comments?slug=connect-chatgpt',
-      '/me', '/pricing-x', '/?notice=x', '/feedback/connect', '/SKILL.md.bak'];
+      '/me', '/pricing-x', '/vs-notion-ai-x', '/open-source-ai-docs/x', '/?notice=x', '/feedback/connect', '/SKILL.md.bak'];
     for (const ua of ['GPTBot', 'ClaudeBot', 'anthropic-ai', 'Google-Extended', 'Applebot-Extended', 'CCBot', 'meta-externalagent', 'Amazonbot', 'Bytespider']) {
       for (const p of official) assert(robotsAllows(text, ua, p), `${ua} cannot fetch ${p}`);
       for (const p of userContent) assert(!robotsAllows(text, ua, p), `${ua} may fetch ${p}`);
@@ -331,7 +333,13 @@ function ldBlocks(page) {
     assert(blocks.length === 1, `home blocks ${blocks.length}`);
     const ld = JSON.parse(blocks[0]);
     assert(ld['@type'] === 'SoftwareApplication' && ld.url === 'https://tdoc.dev/' && ld.offers && ld.offers.price === '0', JSON.stringify(ld));
+    assert(ld.name === 'tdoc' && ld.alternateName === 'Tornado', `name ${ld.name} / ${ld.alternateName}`);
+    assert(ld.isAccessibleForFree === true && /agpl-3\.0/.test(ld.license || ''), `free/license ${ld.isAccessibleForFree} ${ld.license}`);
+    assert(Array.isArray(ld.sameAs) && ld.sameAs.includes('https://github.com/tornado-doc/tdoc'), `sameAs ${JSON.stringify(ld.sameAs)}`);
+    assert(/^Open-source AI docs/.test(ld.description || ''), `description ${ld.description}`);
+    assert(home.text.includes('<title>tdoc: Open-source AI docs your agent writes</title>') || home.text.includes('og:title" content="tdoc: Open-source AI docs your agent writes"'), 'home title is not the tdoc title');
     assert(!ldBlocks((await call('/pricing')).text).length, '/pricing has JSON-LD');
+    assert(!ldBlocks((await call('/vs-notion-ai')).text).length, '/vs-notion-ai has JSON-LD');
   });
 
   // tdoc.dev shared on X: a large designed card, not the square logo.

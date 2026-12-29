@@ -114,7 +114,7 @@ for (const name of ['isAnthropicCompanyMark', 'logoForAgentLogin', 'isGenericAge
 }
 
 t('the site share card path and alt match in worker.js and server.js', () => {
-  for (const name of ['HOME_CARD_PATH', 'HOME_CARD_ALT']) {
+  for (const name of ['HOME_CARD_PATH', 'HOME_CARD_ALT', 'HOME_SEO_TITLE', 'HOME_SEO_DESCRIPTION']) {
     const re = new RegExp(`const ${name} = '([^']+)';`);
     const a = (worker.match(re) || [])[1];
     const b = (server.match(re) || [])[1];
