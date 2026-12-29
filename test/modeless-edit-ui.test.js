@@ -341,6 +341,58 @@ ${FILLER}
       await context.close();
     });
 
+    await test('Enter in a table cell is a line break (<br>), kept through publish and reload; Shift+Enter in a paragraph too; Enter still splits a paragraph', async () => {
+      reset();
+      const context = await newContext();
+      const { page, frame } = await openDoc(context);
+      await caretAtEnd(frame, '#cell-a');
+      await page.keyboard.type(' ① one');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('② two');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type('③ three');
+      const cell = await frame.evaluate(() => document.querySelector('#cell-a').innerHTML);
+      assert(/① one<br>② two<br>③ three/.test(cell), `the cell did not get line breaks: ${cell}`);
+      assert(await frame.evaluate(() => document.querySelectorAll('tbody tr').length) === 1, 'Enter added a row');
+      assert(await frame.evaluate(() => document.querySelector('#cell-a').querySelectorAll('div,p').length) === 0, 'Enter made blocks inside the cell');
+      // A cell whose text sits in a paragraph gets the same line break.
+      await frame.evaluate(() => { document.querySelector('#cell-b').innerHTML = '<p>Ana</p>'; });
+      await caretAtEnd(frame, '#cell-b p');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('Bea');
+      assert(await frame.evaluate(() => document.querySelector('#cell-b').innerHTML) === '<p>Ana<br>Bea</p>', 'Enter in a paragraph in a cell did not add a line break');
+      // A Markdown prefix typed in a cell stays text: it never reaches past
+      // the cell to the table (which "- " used to turn into a list).
+      await frame.evaluate(() => {
+        const th = document.querySelector('th').firstChild;
+        const range = document.createRange(); range.setStart(th, 0); range.collapse(true);
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+      });
+      await page.keyboard.type('- ');
+      assert(await frame.evaluate(() => !!document.querySelector('main table') && !document.querySelector('main ul') && document.querySelector('th').textContent.replace(/\s/g, ' ') === '- Area'), 'a "- " typed in a cell turned the table into a list');
+      await caretAtEnd(frame, '#second');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type('New line.');
+      assert(/<br>New line\./.test(await frame.evaluate(() => document.querySelector('#second').innerHTML)), 'Shift+Enter in a paragraph is not a line break');
+      const paragraphs = await frame.evaluate(() => document.querySelectorAll('main p').length);
+      await caretAtEnd(frame, '#third');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('Split.');
+      assert(await frame.evaluate(() => document.querySelectorAll('main p').length) === paragraphs + 1, 'Enter in a paragraph no longer makes a new paragraph');
+      await hide(page);
+      await until(() => latest() === 2, 5000);
+      const saved = versionHtml(latest());
+      assert(/① one<br>② two<br>③ three<\/td>/.test(saved), 'the line breaks in the cell were not published');
+      assert(/<br>New line\.<\/p>/.test(saved), 'the paragraph line break was not published');
+      await page.goto(`${base}/d/${slug}/v/${latest()}`, { waitUntil: 'networkidle' });
+      const reloaded = await (await page.locator('iframe.tdoc-doc-frame').elementHandle()).contentFrame();
+      await reloaded.waitForSelector('#cell-a');
+      const lines = await reloaded.evaluate(() => document.querySelector('#cell-a').innerText.split('\n').map((s) => s.trim()));
+      assert(JSON.stringify(lines) === JSON.stringify(['Reader ① one', '② two', '③ three']), `the cell does not render on three lines after reload: ${JSON.stringify(lines)}`);
+      assert(!page.errors.length, page.errors.join('\n'));
+      await context.close();
+    });
+
     await test('someone who may only comment cannot type; comments work as before', async () => {
       reset();
       const context = await newContext({ shell: { canEdit: false } });
