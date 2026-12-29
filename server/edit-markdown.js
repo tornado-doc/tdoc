@@ -97,7 +97,7 @@
     rest.setStart(range.endContainer, range.endOffset);
     var tail = document.createElement('div');
     tail.appendChild(rest.cloneContents());
-    if (String(tail.textContent || '').replace(/\u200B/g, '').length) return false;
+    if (/[^\s\u200B]/.test(String(tail.textContent || ''))) return false;
     return !tail.querySelector('br,img,svg,canvas,video,audio,iframe,hr,input,[contenteditable="false"]');
   }
 
