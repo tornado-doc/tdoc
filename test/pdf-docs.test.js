@@ -175,6 +175,8 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => {
     later: await post('pdf-report', 'Again?', { kind: 'text', text: 'Revenue grew', context_before: 'third quarter. Appendix ', context_after: ' again in the' }),
     across: await post('pdf-report', 'Spans', { kind: 'text', text: 'third quarter. Appendix', context_before: '12% in the ', context_after: ' Revenue' }),
     image: await post('pdf-report', 'Blank page?', { kind: 'element', selector: '#pdf-page-2', label: 'section', tag: 'section' }),
+    // A box drawn on page 3 (the shell's anchorFromSelection for a region).
+    box: await post('pdf-report', 'This figure?', { kind: 'element', selector: '#pdf-page-3', label: 'Area 220×90 · “Revenue grew again”', tag: 'section', text: 'Revenue grew again', region: { frac: { x: 0.12, y: 0.3, width: 0.36, height: 0.25 }, container_text: 'Appendix' } }),
     gone: await post('pdf-report', 'Lost', { kind: 'text', text: 'not in the document', context_before: '', context_after: '' }),
     trailing: await post('pdf-report', 'After the pages', { kind: 'text', text: 'Trailing words', context_before: '', context_after: '' }),
     whole: await post('pdf-report', 'Overall fine', { kind: 'document' }),
@@ -191,7 +193,9 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => {
     const r = await call('/api/comments?slug=pdf-report&version=all', { token: julie.token });
     assert.equal(r.status, 200, r.text);
     const page = Object.fromEntries(Object.entries(ids).map(([k, id]) => [k, r.body.find((c) => c.id === id).anchor_page]));
-    assert.deepEqual(page, { unique: 3, first: 1, later: 3, across: 1, image: 2, gone: undefined, trailing: undefined, whole: undefined });
+    assert.deepEqual(page, { unique: 3, first: 1, later: 3, across: 1, image: 2, box: 3, gone: undefined, trailing: undefined, whole: undefined });
+    // The box itself is kept on the anchor, as fractions of the page.
+    assert.deepEqual(r.body.find((c) => c.id === ids.box).anchor.region.frac, { x: 0.12, y: 0.3, width: 0.36, height: 0.25 });
     const plain = (await call('/api/comments?slug=plain-doc&version=all', { token: julie.token })).body;
     assert.equal(plain.find((c) => c.id === plainId).anchor_page, undefined);
   });
@@ -208,11 +212,15 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => {
     const lineOf = (id) => text.split('\n').find((l) => l.startsWith(`[${id}]`));
     assert.match(lineOf(ids.unique), / on "Margins & cash <held>\." \[PDF page 3\] \(open\): Source\?/);
     assert.match(lineOf(ids.first), /\[PDF page 1\]/);
-    assert.match(lineOf(ids.image), /\[PDF page 2\]/);
+    assert.match(lineOf(ids.image), /\[PDF page 2\] \(open\)/);
+    assert.match(lineOf(ids.box), / on "Revenue grew again" \[PDF page 3, region x 12–48%, y 30–55% of the page\] \(open\): This figure\?/);
     assert.doesNotMatch(lineOf(ids.gone), /PDF page/);
     const data = result.structuredContent.comments;
     assert.equal(data.find((c) => c.id === ids.later).pdf_page, 3);
     assert.equal('pdf_page' in data.find((c) => c.id === ids.whole), false);
+    assert.deepEqual(data.find((c) => c.id === ids.box).pdf_region, { x: 0.12, y: 0.3, width: 0.36, height: 0.25 });
+    assert.equal(data.find((c) => c.id === ids.box).pdf_page, 3);
+    assert.equal('pdf_region' in data.find((c) => c.id === ids.image), false);
     const plain = await mcp('get_comments', { slug: 'plain-doc' });
     assert.doesNotMatch(plain.content.map((c) => c.text || '').join('\n'), /PDF page/);
   });

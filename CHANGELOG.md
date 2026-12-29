@@ -8,6 +8,15 @@ file and `.claude-plugin/plugin.json`.
 
 ### Added
 
+- **Comment on a region of a PDF page.** On a doc made with `--from-pdf`, a
+  drag that starts off the page's words draws a box (long-press then drag on
+  a phone), so a chart, a figure or a scanned page can be commented on in
+  part. It is the existing area comment (the anchor's `region.frac`, as on
+  images and charts), measured on the page itself (`#pdf-page-N`). Agents see
+  `[PDF page 3, region x 12–48%, y 30–55% of the page]` and `pdf_region` in
+  `get_comments`; opening the comment draws the box again. Opening any area
+  comment on a doc now draws its box.
+
 - **Comment on PDFs (phase 1).** `tdoc-new --slug <slug> --from-pdf <file>
   [--pages A-B] --publish` turns a PDF into a doc: each page is its image
   with the page's words laid over it as transparent text (poppler's

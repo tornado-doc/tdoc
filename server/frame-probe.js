@@ -523,7 +523,7 @@
       // A click whose only job is to dismiss. Content styled `user-select: all`
       // selects its whole block on one click, which came back as a composer on
       // the very click that closed a card, so no selection is reported either.
-      if (HL) CSS.highlights.delete('tdoc-pending');
+      if (HL) CSS.highlights.delete('tdoc-pending'); clearPendingBox();
       setActiveAnchor(null, false);
       post({ type: 'tdoc:cleared' });
       return;
@@ -561,7 +561,7 @@
       // The pending CSS highlight outlives the browser selection. Clear both
       // before closing the composer so no yellow passage remains on the page.
       if (e.cancelable) e.preventDefault();
-      if (HL) CSS.highlights.delete('tdoc-pending');
+      if (HL) CSS.highlights.delete('tdoc-pending'); clearPendingBox();
       try { var pendingSelection = window.getSelection(); if (pendingSelection) pendingSelection.removeAllRanges(); } catch (x) {}
       setActiveAnchor(null, false);
       post({ type: 'tdoc:cleared' });
@@ -640,7 +640,7 @@
     // is in the middle of dragging. This sits AFTER the painting setup above:
     // an early return here stops a drag from painting at all.
     if (shellUiOpen) return;
-    if (HL) CSS.highlights.delete('tdoc-pending');
+    if (HL) CSS.highlights.delete('tdoc-pending'); clearPendingBox();
     setActiveAnchor(null, false);
     post({ type: 'tdoc:cleared' });
   }, true);
@@ -779,6 +779,8 @@
   // the artifact's description plus where the box sits, as fractions.
   function commentOnRegion(el, box) {
     var anchor = TS.regionOf(box, el, { exclude: isProbeUI });
+    pdfPageLabel(el, anchor);
+    showPendingBox(el, anchor);
     post({
       type: 'tdoc:selection', kind: 'element', label: String(anchor.label || 'Area').slice(0, 80), selector: hookCall('selector', el) || anchor.selector || cssPath(el),
       element: { tag: anchor.tag, text: anchor.text, accessible_name: anchor.accessible_name, container: anchor.container || null, container_is_target: !!anchor.container_is_target },
@@ -888,9 +890,24 @@
   // A box is drawn on pictures: images, charts, diagrams, video, embedded
   // frames, slides. Not on text blocks (a section, a quote, a table), where a
   // press selects words or picks a suggestion.
-  var BOX_ON = 'img, svg, canvas, video, figure, iframe[src], [data-tdoc-slide], [data-tdoc-artifact], [data-tdoc-excalidraw]';
+  // A PDF page (tdoc-new --from-pdf: <section data-tdoc-pdf-page>) is a
+  // picture too: its words lie over the page image as a transparent layer,
+  // so a press off the words lands on that layer, not the <img>. The box is
+  // measured on the section, which is exactly the page image's box, so its
+  // fractions are fractions of the page and the selector is #pdf-page-N
+  // (the worker reads the page number from it).
+  var BOX_ON = 'img, svg, canvas, video, figure, iframe[src], [data-tdoc-slide], [data-tdoc-artifact], [data-tdoc-excalidraw], [data-tdoc-pdf-page]';
+  // "Area 275×267 · page 3" rather than "· section" for a box on a PDF page.
+  function pdfPageLabel(el, anchor) {
+    var n = el && el.getAttribute && el.getAttribute('data-tdoc-pdf-page');
+    if (n && anchor && / · section$/.test(anchor.label || '')) anchor.label = anchor.label.replace(/ · section$/, ' · page ' + n);
+  }
+  function pdfPageFor(node) {
+    var el = node && node.closest ? node.closest('[data-tdoc-pdf-page]') : null;
+    return el && !isProbeUI(el) ? el : null;
+  }
   function boxTarget(node) {
-    var el = node && node.closest ? node.closest(BOX_ON) : null;
+    var el = pdfPageFor(node) || (node && node.closest ? node.closest(BOX_ON) : null);
     return el && !isProbeUI(el) ? el : null;
   }
   function gestureWanted(e) {
@@ -903,7 +920,7 @@
   document.addEventListener('pointerdown', function (e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (isProbeUI(e.target) || !gestureWanted(e)) return;
-    pressArtifact = picking ? artifactFor(e.target) : boxTarget(e.target);
+    pressArtifact = picking ? (pdfPageFor(e.target) || artifactFor(e.target)) : boxTarget(e.target);
     gestureOptions.areaSelect = areaSelect && !!(boxTarget(e.target) || (picking && pressArtifact));
     gestureOptions.textSelect = picking;
     // A pick owns the press; outside a pick only a picture's own drag (an
@@ -924,6 +941,11 @@
     gesture.up(e);
   }, true);
   document.addEventListener('pointercancel', function () { gesture.cancel(true); }, true);
+  // A box drawn over a PDF page's transparent words must not also select
+  // them: the press started off the words (gestureWanted), so it is a box.
+  document.addEventListener('selectstart', function (e) {
+    if (gesture.pressing() && pressArtifact && pressArtifact.hasAttribute && pressArtifact.hasAttribute('data-tdoc-pdf-page')) e.preventDefault();
+  }, true);
   // A click that ended a pick or a box must not also select or open anything.
   document.addEventListener('click', function (e) { if (picking) { e.preventDefault(); e.stopPropagation(); } }, true);
   var pickStyle = null;
@@ -1197,6 +1219,7 @@
       try { if (typeof elementHooks.activate === 'function') elementHooks.activate(activeEl, { pinX: articleRight() }); } catch (x) {}
     }
     if (HL) CSS.highlights.delete('tdoc-anchor-active');
+    showRegionMark(target);
     if (!target) return;
     // A comment inside a closed <details> (a sheet doc's folded "Notes", a
     // house details block): open it, when its comment opens (a link,
@@ -1209,7 +1232,8 @@
     if (HL && target.range) CSS.highlights.set('tdoc-anchor-active', new Highlight(target.range));
     if (!scroll) return;
     if (target.element) hookCall('reveal', target.element);
-    var rect = target.range ? target.range.getBoundingClientRect() : visibleFor(target.element).getBoundingClientRect();
+    var regionAt = function () { return target.region ? TS.regionRect(target.anchor, visibleFor(target.element)) : null; };
+    var rect = target.range ? target.range.getBoundingClientRect() : (regionAt() || visibleFor(target.element).getBoundingClientRect());
     var top = rect.top + (window.scrollY || 0) - Math.max(80, window.innerHeight / 3);
     var before = window.scrollY || 0;
     try { window.scrollTo(0, Math.max(0, top)); } catch (e) {}
@@ -1217,13 +1241,50 @@
     // frame to its content and scrolls the page instead), scrollTo is a no-op;
     // scrollIntoView reaches whichever box actually scrolls.
     var after = window.scrollY || 0;
-    var r2 = target.range ? target.range.getBoundingClientRect() : visibleFor(target.element).getBoundingClientRect();
+    var r2 = target.range ? target.range.getBoundingClientRect() : (regionAt() || visibleFor(target.element).getBoundingClientRect());
     if (Math.abs(after - before) < 1 && (r2.top < 0 || r2.bottom > window.innerHeight)) {
       var node = (target.element && visibleFor(target.element)) || (target.range.startContainer.nodeType === 1 ? target.range.startContainer : target.range.startContainer.parentElement);
       try { node.scrollIntoView({ block: 'center' }); } catch (e) {}
     }
+    showRegionMark(target);
     flashActiveAnchor(id);
   }
+  // The box of an open area comment (a region of a chart, an image, a PDF
+  // page), drawn again where it now sits: its fractions of the element.
+  // Text anchors are painted by CSS highlights; a box has no text to paint.
+  // The box being commented on (composer open) is drawn the same way until
+  // the composer closes or posts, like a quote's pending highlight. Both on
+  // <html>, in document coordinates, like the hover outline; the marquee's
+  // colours.
+  var regionMark = null, pendingMark = null, pendingRegion = null;
+  function placeMark(mark, className, r) {
+    if (!r || !(r.width || r.height)) { if (mark) mark.style.display = 'none'; return mark; }
+    if (!mark) {
+      mark = document.createElement('div');
+      mark.setAttribute('data-tdoc-provider', '');
+      mark.className = className;
+      mark.style.cssText = 'position:absolute;z-index:2147483645;pointer-events:none;box-sizing:border-box;border:2px solid ' + COMMENT_ACCENT + ';background:rgba(22,82,240,.12);border-radius:4px;';
+      document.documentElement.appendChild(mark);
+    }
+    var sx = window.scrollX || 0, sy = window.scrollY || 0;
+    mark.style.display = 'block';
+    mark.style.left = (r.left + sx) + 'px'; mark.style.top = (r.top + sy) + 'px';
+    mark.style.width = r.width + 'px'; mark.style.height = r.height + 'px';
+    return mark;
+  }
+  function showRegionMark(target) {
+    var r = target && target.region && target.anchor && target.element ? TS.regionRect(target.anchor, visibleFor(target.element)) : null;
+    regionMark = placeMark(regionMark, 'tdoc-region-mark', r);
+  }
+  function showPendingBox(el, anchor) {
+    pendingRegion = el && anchor && anchor.region ? { el: el, anchor: anchor } : null;
+    pendingMark = placeMark(pendingMark, 'tdoc-region-mark tdoc-region-pending', pendingRegion ? TS.regionRect(anchor, el) : null);
+  }
+  function clearPendingBox() { if (pendingRegion || pendingMark) showPendingBox(null, null); }
+  window.addEventListener('resize', function () {
+    if (regionMark && regionMark.style.display !== 'none') showRegionMark(_activeAnchorId && _anchorTargets[_activeAnchorId]);
+    if (pendingRegion) showPendingBox(pendingRegion.el, pendingRegion.anchor);
+  });
   // Arriving at a comment's text from its card: blink the highlight twice so
   // the eye lands on it (Julie, 2026-10-13: on a phone the card just closed
   // and nothing said where to look).
@@ -1302,7 +1363,7 @@
         var eel = hit.element;
         if (eel) {
           var box = c.anchor.region ? TS.regionRect(c.anchor, eel) : null;
-          _anchorTargets[c.id] = { element: eel, region: box ? c.anchor.region : null };
+          _anchorTargets[c.id] = { element: eel, region: box ? c.anchor.region : null, anchor: box ? c.anchor : null };
           var er = box || visibleFor(eel).getBoundingClientRect();
           // A guess (twin slides, several elements showing its words) is
           // drawn like a moved text anchor: dashed card, Re-anchor.
@@ -2621,7 +2682,7 @@
     if (d.type === 'tdoc:anchors') reportPins(d.comments);
     else if (d.type === 'tdoc:documentCommentsHeight') { /* old shells may still send this */ }
     else if (d.type === 'tdoc:clearPending') {
-      if (HL) CSS.highlights.delete('tdoc-pending');
+      if (HL) CSS.highlights.delete('tdoc-pending'); clearPendingBox();
       // Drop the reader's own selection too. The browser paints it OVER our
       // anchor highlight, so after a comment is posted or an anchor is moved
       // the yellow would not appear until the reader happened to click away —
@@ -2759,11 +2820,15 @@
     } else if (d.kind === 'box') {
       var box = TS.toRect({ left: x, top: y, width: Math.max(0, fbNum(d.width)), height: Math.max(0, fbNum(d.height)) });
       var container = TS.enclosingFor(box, frameElementAt);
+      // On a PDF page the box is measured on the page itself (#pdf-page-N),
+      // as on the doc page, not on its transparent text layer.
+      container = pdfPageFor(container) || container;
       // A box in the page's margin is not inside <body> (a centred column):
       // it is measured against the whole page.
       if (container === document.body && !TS.rectContains(document.body.getBoundingClientRect(), box)) container = document.documentElement;
       if (container) {
         anchor = TS.regionOf(box, container, { exclude: fbExclude, describe: fbDescribe });
+        pdfPageLabel(container, anchor);
         if (/ · (html|body)$/.test(anchor.label || '')) anchor.label = anchor.label.replace(/ · (html|body)$/, ' · page');
         rect = box;
       }
@@ -2836,7 +2901,7 @@
       }
     }
     else if (d.type === 'tdoc:fbScroll') { try { window.scrollBy(fbNum(d.dx), fbNum(d.dy)); } catch (x) {} }
-    else if (d.type === 'tdoc:fbClear') { if (HL) CSS.highlights.delete('tdoc-pending'); }
+    else if (d.type === 'tdoc:fbClear') { if (HL) CSS.highlights.delete('tdoc-pending'); clearPendingBox(); }
   });
 
   // --- footer inset --------------------------------------------------------
