@@ -48,7 +48,7 @@ const metaContent = (html, key) => {
       assert(new RegExp(`const ${page.constName} = '${page.slug}'`).test(worker), `${page.constName} missing`);
       assert(new RegExp(`\\[${page.constName}\\]: '${esc(page.route)}'`).test(worker), 'not in SITE_PATHS (canonical, sitemap, robots)');
       assert(new RegExp(`if \\(p === '${esc(page.route)}'[\\s\\S]*?landingResponse\\(env, req, ${page.constName}\\)`).test(worker), 'does not use landingResponse');
-      assert(new RegExp(`if \\(p === '${esc(page.route)}'[\\s\\S]*?Location: \`/d/${page.slug}/v/\\$\\{latest\\}\``).test(server), 'local alias missing');
+      assert(new RegExp(`SITE_PAGE_ALIASES = \\{[^}]*'${esc(page.route)}': '${page.slug}'`).test(server), 'local alias missing');
       assert(server.includes(`'${page.slug}'`) && /SITE_PAGE_SLUGS = new Set\([^)]*/.exec(server)[0].includes(page.slug), 'local SITE_PAGE_SLUGS missing');
       assert(new RegExp(`upload ${page.slug}\\s+landing/${page.slug} 1`).test(workflow), 'publish-landing does not ship it');
       assert(/SITE_PUBLIC_SLUGS = \[[^\]]*/.exec(migrate)[0].includes(`'${page.slug}'`), 'migration would flip it off Public');
@@ -116,6 +116,85 @@ const metaContent = (html, key) => {
     const lv = lmeta.versions[lmeta.versions.length - 1].n;
     const home = fs.readFileSync(path.join(root, 'landing', 'tornado-doc', `v${lv}`, 'index.html'), 'utf8');
     assert(/<td class="lbl">Live co-editing<\/td>\s*<td class="us"[^>]*><span class="part">[^]*?Coming soon/.test(home), 'homepage now claims live co-editing; update /vs-notion-ai');
+  });
+
+  // The pages are only worth having if search can see them. A new slug
+  // uploaded without an access block becomes "anyone with the link":
+  // X-Robots-Tag noindex and left out of the sitemap. These read the REAL
+  // meta.json files and the REAL workflow payload, not seeded access.
+  const SITE_DOCS = ['tdoc-open-source-ai-docs', 'tdoc-vs-notion-ai', 'tdoc-privacy', 'tdoc-pricing', 'tdoc-templates', 'tdoc-start'];
+  const realMeta = (slug) => JSON.parse(fs.readFileSync(path.join(root, 'landing', slug, 'meta.json'), 'utf8'));
+
+  await t('every site page meta.json declares Public access', () => {
+    for (const slug of SITE_DOCS) {
+      const a = realMeta(slug).access;
+      assert(a && a.visibility === 'public', `${slug}: access.visibility is ${a && a.visibility}`);
+      assert(Array.isArray(a.allowed_users), `${slug}: allowed_users missing`);
+    }
+    for (const page of PAGES) assert(page.meta.access.commenting === 'off', `${page.slug}: commenting should be off`);
+  });
+
+  // The payload exactly as publish-landing.yml builds it (its own jq filter).
+  const { execFileSync } = require('child_process');
+  const filter = (workflow.match(/--argjson widgets "\$widgets" \\\s*\n\s*('[\s\S]*?') > payload\.json/) || [])[1];
+  let hasJq = true;
+  try { execFileSync('jq', ['--version'], { stdio: 'ignore' }); } catch { hasJq = false; }
+  const payloadFor = (slug) => {
+    const dir = path.join(root, 'landing', slug);
+    const meta = realMeta(slug);
+    const ver = 1;
+    if (hasJq) {
+      const out = execFileSync('jq', ['-n', '--arg', 'slug', slug, '--argjson', 'version', String(ver),
+        '--rawfile', 'html', path.join(dir, `v${ver}`, 'index.html'), '--slurpfile', 'meta', path.join(dir, 'meta.json'),
+        '--argjson', 'widgets', '{}', filter.slice(1, -1)], { encoding: 'utf8' });
+      return JSON.parse(out);
+    }
+    // No jq here: mirror the filter (CI has jq and runs the real one).
+    return { slug, version: ver, html: fs.readFileSync(path.join(dir, `v${ver}`, 'index.html'), 'utf8'), meta, replace: true,
+      ...(meta.access && meta.access.visibility ? { access_patch: { visibility: meta.access.visibility } } : {}) };
+  };
+
+  await t('publish-landing payload makes new pages Public and widens an existing unlisted one', async () => {
+    assert(filter, 'could not find the jq payload filter in publish-landing.yml');
+    const mod = await loadWorker();
+    const TOKEN = 'provider-upload-token';
+    const env = makeEnv(mod.CommentsStore, { TDOC_UPLOAD_TOKEN: TOKEN });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response('{}', { status: 404 });
+    try {
+      const upload = async (body) => {
+        const r = await mod.default.fetch(req('/api/upload', { method: 'POST', token: TOKEN, body }), env, {});
+        return { status: r.status, text: await r.text() };
+      };
+      // /privacy as it is live today: first shipped with no access block.
+      const { access: _drop, ...bare } = realMeta('tdoc-privacy');
+      const first = await upload({ slug: 'tdoc-privacy', version: 1, html: '<h1>Privacy policy</h1>', meta: bare, replace: true });
+      assert(first.status === 200, `seed privacy ${first.status} ${first.text}`);
+      assert(JSON.parse(env.META.map.get('meta:tdoc-privacy')).access.visibility === 'unlisted', 'precondition: unlisted');
+      // meta.access alone may not widen an existing doc...
+      const metaOnly = { ...payloadFor('tdoc-privacy') };
+      delete metaOnly.access_patch;
+      await upload(metaOnly);
+      assert(JSON.parse(env.META.map.get('meta:tdoc-privacy')).access.visibility === 'unlisted', 'meta.access widened an existing doc; the access_patch is no longer needed?');
+      // ...the workflow payload does.
+      for (const slug of ['tdoc-privacy', 'tdoc-open-source-ai-docs', 'tdoc-vs-notion-ai']) {
+        const p = payloadFor(slug);
+        assert(p.access_patch && p.access_patch.visibility === 'public', `${slug}: payload has no access_patch`);
+        const r = await upload(p);
+        assert(r.status === 200, `${slug} upload ${r.status} ${r.text}`);
+        assert(JSON.parse(env.META.map.get(`meta:${slug}`)).access.visibility === 'public', `${slug} not Public after the deploy upload`);
+      }
+      for (const page of PAGES) {
+        const res = await mod.default.fetch(req(page.route), env, {});
+        assert(res.status === 200, `${page.route} ${res.status}`);
+        assert(!/noindex/i.test(res.headers.get('x-robots-tag') || ''), `${page.route} is noindex`);
+        assert(!/name="robots" content="noindex/.test(await res.text()), `${page.route} has a noindex meta`);
+      }
+      const sitemap = await (await mod.default.fetch(req('/sitemap.xml'), env, {})).text();
+      for (const loc of ['/privacy', '/open-source-ai-docs', '/vs-notion-ai']) {
+        assert(sitemap.includes(`<loc>https://tdoc.dev${loc}</loc>`), `sitemap misses ${loc}`);
+      }
+    } finally { globalThis.fetch = realFetch; }
   });
 
   console.log(`\n${pass} passed, ${fail} failed.`);

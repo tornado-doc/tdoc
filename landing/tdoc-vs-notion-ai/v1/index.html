@@ -36,13 +36,13 @@ body { background:#fff; }
 <div class="wrap">
 <a class="back" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to tdoc</a>
 <h1>tdoc vs Notion AI and Google Docs</h1>
-<p class="sub">Notion AI and Google Docs put an AI assistant inside an editor you write in. tdoc starts from the other end: your agent writes the whole document, people comment, and the agent turns the comments into the next version.</p>
+<p class="sub">Notion and Google Docs are full workspaces with AI built in, and both can now draft whole documents. tdoc is narrower: it is built for the agent you already use (Claude Code, Codex, ChatGPT, Cursor) to write the whole doc as HTML, answer the comments on it, and write the next version. And it is open source.</p>
 <p class="note">This page is written by the tdoc team. It tries to be fair; if something here is wrong or out of date, <a href="https://github.com/tornado-doc/tdoc/issues/new">tell us on GitHub</a>.</p>
 
 <h2>The short version</h2>
 <ul>
-  <li><b>Choose tdoc</b> when an agent (Claude Code, Codex, ChatGPT, Cursor) already does the work and you want its output as a doc people can review, with the review going straight back to the agent.</li>
-  <li><b>Choose Notion or Google Docs</b> when people write the doc by hand together in real time, or you need a wiki or databases. AI there helps with a passage at a time.</li>
+  <li><b>Choose tdoc</b> when an agent you already use does the work and you want its output as a doc people can review, with the review going straight back to that agent. Or when you want open source you can host yourself.</li>
+  <li><b>Choose Notion or Google Docs</b> when you want one workspace for everything: real-time co-editing, a wiki or databases, mail and drives, with the vendor&#8217;s AI built in.</li>
 </ul>
 
 <h2>Side by side</h2>
@@ -50,9 +50,9 @@ body { background:#fff; }
 <table>
   <thead><tr><th scope="col">&nbsp;</th><th scope="col">tdoc</th><th scope="col">Notion AI</th><th scope="col">Google Docs</th></tr></thead>
   <tbody>
-    <tr><td>Who writes</td><td>Your agent writes the whole doc</td><td>You, with Notion AI drafting or editing on request</td><td>You, with Gemini drafting or editing on request</td></tr>
-    <tr><td>Which AI</td><td>The one you already use, connected by MCP or skill</td><td>Notion&#8217;s built-in AI</td><td>Google&#8217;s Gemini</td></tr>
-    <tr><td>Working context</td><td>The agent&#8217;s own session: your code, files, research</td><td>Your Notion workspace</td><td>Your Google Workspace</td></tr>
+    <tr><td>Built for</td><td>The agent you already use writing the whole doc, then revising from comments</td><td>A workspace of pages and databases, with Notion AI and its agents built in</td><td>An editor in Google Workspace, with Gemini built in</td></tr>
+    <tr><td>Which AI</td><td>The one you already use, connected by MCP or skill</td><td>Notion AI; outside agents can connect too</td><td>Gemini</td></tr>
+    <tr><td>Working context</td><td>The agent&#8217;s own session: your code, files, research</td><td>Your Notion workspace and the apps you connect</td><td>Your Google Workspace</td></tr>
     <tr><td>Comments</td><td>Anyone can comment; the agent reads them all, revises, and replies in each thread under its own name</td><td>Anyone can comment</td><td>Anyone can comment</td></tr>
     <tr><td>Output</td><td>Any web page (HTML): charts, diagrams, layouts</td><td>Notion pages and databases</td><td>Text documents</td></tr>
     <tr><td>Versions</td><td>Every version kept, with the comment that asked for it</td><td>Page history</td><td>Version history</td></tr>
@@ -63,9 +63,9 @@ body { background:#fff; }
 </table>
 </div>
 
-<h2>An agent that writes the whole doc, not an AI sidebar</h2>
-<p>In Notion AI and in Google Docs with Gemini, the AI is part of the editor: you ask it in a side panel or inline, and it drafts or rewrites on the page you have open. That suits a doc a person is writing.</p>
-<p>With tdoc the agent that did the work writes the document itself, from everything in its session. You review it the way you review a colleague&#8217;s draft. Twelve comments become one instruction: the agent edits the page, publishes a new version and closes each comment out with a reply.</p>
+<h2>Your agent, not the workspace&#8217;s AI</h2>
+<p>Notion AI and Gemini in Google Docs can draft a whole page or document, and Notion&#8217;s agents can work across a workspace. They are the vendor&#8217;s AI, working in the vendor&#8217;s workspace.</p>
+<p>tdoc has no AI of its own. The agent that already did the work, with your code, files and research in its session, writes the document itself. You review it the way you review a colleague&#8217;s draft. Twelve comments become one instruction: the agent edits the page, publishes a new version and closes each comment out with a reply.</p>
 
 <h2>HTML, not blocks</h2>
 <p>A tdoc is a web page, so the agent can lay it out however the content needs: tables, charts, diagrams, a branded template. Any doc can be downloaded as HTML.</p>
@@ -75,7 +75,7 @@ body { background:#fff; }
   <li>Several people typing in the same doc at once. tdoc does not have live co-editing yet.</li>
   <li>A team wiki, linked databases and project boards (Notion).</li>
   <li>Writing by hand, with suggestions mode and a long tail of add-ons (Google Docs).</li>
-  <li>No agent setup at all: the AI is built in.</li>
+  <li>Everything in one place, with AI built in and nothing to connect.</li>
 </ul>
 
 <h2>Open source</h2>

@@ -50,6 +50,14 @@ const ONBOARD_SLUGS = new Set(['tornado-doc', 'tdoc-start']);
 // 1200x630 PNG in assets/, drawn from tools/home-card/card.html. Same path and
 // alt as worker HOME_CARD_PATH / HOME_CARD_ALT (test/no-drift.test.js).
 const SITE_PAGE_SLUGS = new Set(['tornado-doc', 'tdoc-start', 'tdoc-templates', 'tdoc-pricing', 'tdoc-privacy', 'tdoc-open-source-ai-docs', 'tdoc-vs-notion-ai']);
+// Local aliases for the site pages: the hosted path -> the doc behind it
+// (worker.js SITE_PATHS). `/` and `/start` have routes of their own.
+const SITE_PAGE_ALIASES = {
+  '/pricing': 'tdoc-pricing',
+  '/privacy': 'tdoc-privacy',
+  '/open-source-ai-docs': 'tdoc-open-source-ai-docs',
+  '/vs-notion-ai': 'tdoc-vs-notion-ai',
+};
 // The homepage's search title and description: what Google shows for
 // tdoc.dev. The product is tdoc; Tornado is the org behind it and stays only
 // in JSON-LD alternateName. Pinned identical in worker.js and server.js.
@@ -2060,38 +2068,15 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
-  // Same alias for `/pricing`, when the pricing doc is on this host.
-  if (p === '/pricing' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const meta = readJson(path.join(ROOT, 'tdoc-pricing', 'meta.json'), {});
+  // Same alias for the other site pages (/pricing, /privacy, ...), when the
+  // doc is on this host. SITE_PAGE_ALIASES maps each path to its slug.
+  if (Object.hasOwn(SITE_PAGE_ALIASES, p) && (req.method === 'GET' || req.method === 'HEAD')) {
+    const slug = SITE_PAGE_ALIASES[p];
+    const meta = readJson(path.join(ROOT, slug, 'meta.json'), {});
     const versions = Array.isArray(meta.versions) ? meta.versions : [];
     const latest = versions.map((item) => Number(item && item.n)).filter(Number.isFinite).sort((a, b) => b - a)[0];
-    if (!latest) return send(res, 404, 'Not found: tdoc-pricing');
-    res.writeHead(302, { Location: `/d/tdoc-pricing/v/${latest}`, 'Cache-Control': 'no-store' });
-    return res.end();
-  }
-
-  if (p === '/privacy' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const meta = readJson(path.join(ROOT, 'tdoc-privacy', 'meta.json'), {});
-    const versions = Array.isArray(meta.versions) ? meta.versions : [];
-    const latest = versions.map((item) => Number(item && item.n)).filter(Number.isFinite).sort((a, b) => b - a)[0];
-    if (!latest) return send(res, 404, 'Not found: tdoc-privacy');
-    res.writeHead(302, { Location: `/d/tdoc-privacy/v/${latest}`, 'Cache-Control': 'no-store' });
-    return res.end();
-  }
-  if (p === '/open-source-ai-docs' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const meta = readJson(path.join(ROOT, 'tdoc-open-source-ai-docs', 'meta.json'), {});
-    const versions = Array.isArray(meta.versions) ? meta.versions : [];
-    const latest = versions.map((item) => Number(item && item.n)).filter(Number.isFinite).sort((a, b) => b - a)[0];
-    if (!latest) return send(res, 404, 'Not found: tdoc-open-source-ai-docs');
-    res.writeHead(302, { Location: `/d/tdoc-open-source-ai-docs/v/${latest}`, 'Cache-Control': 'no-store' });
-    return res.end();
-  }
-  if (p === '/vs-notion-ai' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const meta = readJson(path.join(ROOT, 'tdoc-vs-notion-ai', 'meta.json'), {});
-    const versions = Array.isArray(meta.versions) ? meta.versions : [];
-    const latest = versions.map((item) => Number(item && item.n)).filter(Number.isFinite).sort((a, b) => b - a)[0];
-    if (!latest) return send(res, 404, 'Not found: tdoc-vs-notion-ai');
-    res.writeHead(302, { Location: `/d/tdoc-vs-notion-ai/v/${latest}`, 'Cache-Control': 'no-store' });
+    if (!latest) return send(res, 404, `Not found: ${slug}`);
+    res.writeHead(302, { Location: `/d/${slug}/v/${latest}`, 'Cache-Control': 'no-store' });
     return res.end();
   }
 

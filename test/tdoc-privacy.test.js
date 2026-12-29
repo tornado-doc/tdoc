@@ -29,7 +29,7 @@ const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'publis
   await t('/privacy uses the shared landing-doc route, hosted and local, and ships', () => {
     assert(/const PRIVACY_SLUG = 'tdoc-privacy'/.test(worker), 'PRIVACY_SLUG missing');
     assert(/if \(p === '\/privacy'[\s\S]*?landingResponse\(env, req, PRIVACY_SLUG\)/.test(worker), '/privacy does not use landingResponse');
-    assert(/if \(p === '\/privacy'[\s\S]*?Location: `\/d\/tdoc-privacy\/v\/\$\{latest\}`/.test(server), 'local /privacy alias missing');
+    assert(/SITE_PAGE_ALIASES = \{[^}]*'\/privacy': 'tdoc-privacy'/.test(server), 'local /privacy alias missing');
     assert(/upload tdoc-privacy\s+landing\/tdoc-privacy 1/.test(workflow), 'publish-landing does not ship the privacy doc');
   });
 

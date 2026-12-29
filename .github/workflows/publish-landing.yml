@@ -147,6 +147,14 @@ jobs:
             # refuses to rewrite it (#458). It is honoured for the provider
             # token only and only for the doc's latest version.
             #
+            # meta.access sets the sharing of a NEW doc only; on an existing
+            # doc the worker lets it tighten, never widen (a stale checkout
+            # must not reopen a doc). So the visibility the repo declares is
+            # also sent as access_patch, which may widen: a site page that
+            # first shipped without an access block (unlisted, noindex, out
+            # of the sitemap) becomes Public on the next deploy. Only
+            # visibility: commenting and history stay as set in the browser.
+            #
             # comments is omitted on purpose: the payload's comments.json is
             # empty and the worker merges rather than replaces, so sending an
             # empty list would read as intent to clear a thread it must not
@@ -156,7 +164,9 @@ jobs:
               --slurpfile meta "$dir/meta.json" \
               --argjson widgets "$widgets" \
               '{slug:$slug, version:$version, html:$html, meta:$meta[0], replace:true}
-               + (if $widgets == {} then {} else {widgets:$widgets} end)' > payload.json
+               + (if $widgets == {} then {} else {widgets:$widgets} end)
+               + (if ($meta[0].access.visibility // null) == null then {}
+                  else {access_patch:{visibility:$meta[0].access.visibility}} end)' > payload.json
 
             code=$(curl -sS -o resp.json -w '%{http_code}' -X POST https://tdoc.dev/api/upload \
               -H "Authorization: Bearer $TDOC_DEV_UPLOAD_TOKEN" \
