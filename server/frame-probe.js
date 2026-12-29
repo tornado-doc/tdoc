@@ -897,14 +897,24 @@
   // fractions are fractions of the page and the selector is #pdf-page-N
   // (the worker reads the page number from it).
   var BOX_ON = 'img, svg, canvas, video, figure, iframe[src], [data-tdoc-slide], [data-tdoc-artifact], [data-tdoc-excalidraw], [data-tdoc-pdf-page]';
-  // "Area 275×267 · page 3" rather than "· section" for a box on a PDF page.
+  // The page number of a PDF page section, or '' (the converter writes
+  // 1-4 digits; anything else is not a page tdoc-new made).
+  function pdfPageNumber(el) {
+    var n = el && el.getAttribute ? String(el.getAttribute('data-tdoc-pdf-page') || '') : '';
+    return /^\d{1,4}$/.test(n) ? n : '';
+  }
+  // A box on a PDF page names its page first, whatever is under it:
+  // "Area 275×267 · page 3" (not "· section"), "Area 200×40 · page 3 · “Q1 Q2”".
   function pdfPageLabel(el, anchor) {
-    var n = el && el.getAttribute && el.getAttribute('data-tdoc-pdf-page');
-    if (n && anchor && / · section$/.test(anchor.label || '')) anchor.label = anchor.label.replace(/ · section$/, ' · page ' + n);
+    var n = pdfPageNumber(el);
+    if (!n || !anchor) return;
+    var label = String(anchor.label || '');
+    var m = /^(Area \d+×\d+)( · section$)?/.exec(label);
+    anchor.label = m ? m[1] + ' · page ' + n + label.slice(m[0].length) : (label ? label + ' · ' : '') + 'page ' + n;
   }
   function pdfPageFor(node) {
     var el = node && node.closest ? node.closest('[data-tdoc-pdf-page]') : null;
-    return el && !isProbeUI(el) ? el : null;
+    return el && !isProbeUI(el) && pdfPageNumber(el) ? el : null;
   }
   function boxTarget(node) {
     var el = pdfPageFor(node) || (node && node.closest ? node.closest(BOX_ON) : null);
@@ -919,7 +929,11 @@
   }
   document.addEventListener('pointerdown', function (e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (isProbeUI(e.target) || !gestureWanted(e)) return;
+    if (isProbeUI(e.target)) return;
+    // A press not ours ends any press left over (a touch held into a box and
+    // then cancelled by the browser keeps its press): it must not go on
+    // holding back the next text selection (the selectstart guard below).
+    if (!gestureWanted(e)) { if (gesture.pressing()) gesture.cancel(); pressArtifact = null; return; }
     pressArtifact = picking ? (pdfPageFor(e.target) || artifactFor(e.target)) : boxTarget(e.target);
     gestureOptions.areaSelect = areaSelect && !!(boxTarget(e.target) || (picking && pressArtifact));
     gestureOptions.textSelect = picking;
@@ -940,11 +954,11 @@
     if (!picking && gesture.mode() !== 'area') { gesture.cancel(); return; }
     gesture.up(e);
   }, true);
-  document.addEventListener('pointercancel', function () { gesture.cancel(true); }, true);
+  document.addEventListener('pointercancel', function () { if (gesture.cancel(true)) pressArtifact = null; }, true);
   // A box drawn over a PDF page's transparent words must not also select
   // them: the press started off the words (gestureWanted), so it is a box.
   document.addEventListener('selectstart', function (e) {
-    if (gesture.pressing() && pressArtifact && pressArtifact.hasAttribute && pressArtifact.hasAttribute('data-tdoc-pdf-page')) e.preventDefault();
+    if (gesture.pressing() && pdfPageNumber(pressArtifact)) e.preventDefault();
   }, true);
   // A click that ended a pick or a box must not also select or open anything.
   document.addEventListener('click', function (e) { if (picking) { e.preventDefault(); e.stopPropagation(); } }, true);
@@ -1228,7 +1242,7 @@
     var inside = interactionMode === 'edit' ? null : target.element || (target.range && (target.range.startContainer.nodeType === 1 ? target.range.startContainer : target.range.startContainer.parentElement));
     var opened = false;
     for (var dt = inside && inside.closest ? inside.closest('details:not([open])') : null; dt; dt = dt.parentElement && dt.parentElement.closest('details:not([open])')) { dt.open = true; opened = true; }
-    if (opened) rereportPins();
+    if (opened) { rereportPins(); showRegionMark(target); }
     if (HL && target.range) CSS.highlights.set('tdoc-anchor-active', new Highlight(target.range));
     if (!scroll) return;
     if (target.element) hookCall('reveal', target.element);
@@ -1362,7 +1376,9 @@
         var hit = resolveElementAnchor(c.anchor);
         var eel = hit.element;
         if (eel) {
-          var box = c.anchor.region ? TS.regionRect(c.anchor, eel) : null;
+          // Measured on what shows (a viewer's stand-in), as the open mark and
+          // its scroll are (showRegionMark).
+          var box = c.anchor.region ? TS.regionRect(c.anchor, visibleFor(eel)) : null;
           _anchorTargets[c.id] = { element: eel, region: box ? c.anchor.region : null, anchor: box ? c.anchor : null };
           var er = box || visibleFor(eel).getBoundingClientRect();
           // A guess (twin slides, several elements showing its words) is

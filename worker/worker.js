@@ -29041,8 +29041,12 @@ function pdfRegionOf(anchor) {
   const out = {};
   for (const k of ['x', 'y', 'width', 'height']) {
     if (!Number.isFinite(f[k])) return null;
-    out[k] = Math.round(Math.max(0, Math.min(1, f[k])) * 10000) / 10000;
+    out[k] = Math.max(0, Math.min(1, f[k]));
   }
+  // Inside the page: the box ends at its right and bottom edges.
+  out.width = Math.min(out.width, 1 - out.x);
+  out.height = Math.min(out.height, 1 - out.y);
+  for (const k of ['x', 'y', 'width', 'height']) out[k] = Math.round(out[k] * 10000) / 10000;
   return out.width > 0 && out.height > 0 ? out : null;
 }
 // "[PDF page 3]", or with a box "[PDF page 3, region x 12–48%, y 30–55%]".
@@ -29051,7 +29055,7 @@ function pdfPageLine(c) {
   const r = c.pdf_region;
   if (!r) return ` [PDF page ${c.pdf_page}]`;
   const pct = (n) => Math.round(n * 100);
-  return ` [PDF page ${c.pdf_page}, region x ${pct(r.x)}–${pct(Math.min(1, r.x + r.width))}%, y ${pct(r.y)}–${pct(Math.min(1, r.y + r.height))}% of the page]`;
+  return ` [PDF page ${c.pdf_page}, region x ${pct(r.x)}–${pct(r.x + r.width)}%, y ${pct(r.y)}–${pct(r.y + r.height)}% of the page]`;
 }
 function mcpCommentLines(comments) {
   return comments.map((c) => `[${c.id}] ${c.author}${c.anchor ? ` on "${oneLine(c.anchor, 120)}"` : ''}${pdfPageLine(c)}${c.block_id ? ` [block ${c.block_id}${c.block_edited ? ', passage since edited' : ''}]` : ''}${productAnchorLine(c.where)} (${c.status}${c.handoff ? `, handed to agent: ${c.handoff.status}` : ''}): ${c.text}${c.replies.length ? `\n${c.replies.map((rep) => `    ↳ ${rep.author}${rep.agent_status ? ` [${rep.agent_status}]` : ''}: ${rep.text}`).join('\n')}` : ''}`).join('\n');

@@ -276,6 +276,32 @@ async function startServer(worker, env) {
     });
 
     if (!phone) {
+      await t(`${tag}: doc: opening an area comment on an image draws its box there; closing the card removes it`, async () => {
+        const slug = `area-open-${++n}`;
+        await upload(slug, 1, DOC);
+        const frac = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+        const id = await post(slug, 1, 'This corner', { kind: 'element', selector: 'figure:nth-of-type(2) > img', label: 'Area 100×40 · Diagram', tag: 'img', region: { frac } });
+        const { ctx, page } = await open();
+        await page.goto(`${base}/d/${slug}?comment=${id}`);
+        await page.waitForFunction(() => document.body.dataset.tdocReady === '1');
+        const frame = page.frames().find((f) => /\/frame/.test(f.url()));
+        const markBox = () => frame.evaluate(() => {
+          const m = document.querySelector('.tdoc-region-mark:not(.tdoc-region-pending)');
+          if (!m || m.style.display === 'none') return null;
+          const a = m.getBoundingClientRect(), p = document.querySelector('figure:nth-of-type(2) > img').getBoundingClientRect();
+          return { x: (a.left - p.left) / p.width, y: (a.top - p.top) / p.height, width: a.width / p.width, height: a.height / p.height };
+        });
+        await frame.waitForFunction(() => { const m = document.querySelector('.tdoc-region-mark'); return m && m.style.display !== 'none'; }, null, { timeout: 10000 });
+        const m = await markBox();
+        for (const k of Object.keys(frac)) assert.ok(Math.abs(m[k] - frac[k]) < 0.03, `box ${JSON.stringify(m)} vs ${JSON.stringify(frac)}`);
+        await shot(page, 'doc-area-open');
+        // Close the card: the box goes with it.
+        await page.keyboard.press('Escape');
+        await frame.waitForFunction(() => { const el = document.querySelector('.tdoc-region-mark'); return !el || el.style.display === 'none'; }, null, { timeout: 5000 });
+        assert.deepEqual(page.errors, []);
+        await ctx.close();
+      });
+
       await t(`${tag}: doc: + Comment picks; a click on nothing is a whole-document comment, a click on the chart is about the chart; Esc cancels`, async () => {
         const slug = `pick-${++n}`;
         await upload(slug, 1, DOC);

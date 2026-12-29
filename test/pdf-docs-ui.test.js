@@ -304,6 +304,46 @@ async function pdfDocHtml() {
     });
 
     if (!phone) {
+      await t(`${tag}: a box across a page's words names the page first; a touch press cancelled mid-box does not block the next text selection`, async () => {
+        const slug = `pdf-${++n}`;
+        await upload(slug);
+        const { ctx, page } = await open();
+        const frame = await openDoc(page, slug);
+        // From the left margin across the title: a box (it starts off the words).
+        const box = await pageBox(page, frame, 1, 0.04, 0.06, 0.9, 0.11);
+        await page.mouse.move(box.x0, box.y0);
+        await page.mouse.down();
+        await page.mouse.move(box.x1, box.y1, { steps: 10 });
+        await page.mouse.up();
+        await comment(page);
+        assert.match(await page.locator('.tdoc-popup').first().innerText(), /Area \d+×\d+ · page 1 · “Quarterly report/);
+        await page.keyboard.press('Escape');
+        await page.locator('.tdoc-popup textarea').first().waitFor({ state: 'detached', timeout: 5000 });
+        // A touch held into a box, then cancelled by the browser (it took the
+        // gesture): the press must not outlive it.
+        const frameBox = await page.locator('iframe.tdoc-doc-frame').boundingBox();
+        const blank = await pageBox(page, frame, 1, 0.3, 0.6, 0.5, 0.7);
+        await frame.evaluate(async (p) => {
+          const target = document.elementFromPoint(p.x, p.y);
+          const opts = { bubbles: true, cancelable: true, composed: true, pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: p.x, clientY: p.y };
+          target.dispatchEvent(new PointerEvent('pointerdown', opts));
+          await new Promise((r) => setTimeout(r, 600));
+          target.dispatchEvent(new PointerEvent('pointermove', { ...opts, clientX: p.x + 40, clientY: p.y + 30 }));
+          target.dispatchEvent(new PointerEvent('pointercancel', opts));
+        }, { x: blank.x0 - frameBox.x, y: blank.y0 - frameBox.y });
+        // Words selected with the mouse now: a quote, as always.
+        await drag(page, frame, await wordsBox(page, frame, PAGES[0][1], 'grew', 'third'));
+        const composer = await comment(page);
+        assert.ok(/grew 12% in the third/.test(await frame.evaluate(() => String(getSelection()))), 'the text was not selected after a cancelled touch box');
+        await composer.fill('After a cancel');
+        await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
+        const saved = await savedComment(slug, 'After a cancel');
+        assert.equal(saved.anchor.kind, 'text', JSON.stringify(saved.anchor));
+        assert.equal(saved.anchor_page, 1);
+        assert.deepEqual(page.errors, []);
+        await ctx.close();
+      });
+
       await t(`${tag}: a drag across two lines quotes both with a space between, on page 1`, async () => {
         const slug = `pdf-${++n}`;
         await upload(slug);
