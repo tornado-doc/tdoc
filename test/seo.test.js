@@ -91,6 +91,9 @@ function ldBlocks(page) {
   await seed(env, 'tdoc-pricing', { title: 'Pricing' });
   await seed(env, 'tdoc-open-source-ai-docs', { title: 'Open-source AI docs | tdoc' });
   await seed(env, 'tdoc-vs-notion-ai', { title: 'tdoc vs Notion AI and Google Docs | tdoc' });
+  await seed(env, 'tdoc-ai-document-editor', { title: 'Open-source AI document editor | tdoc' });
+  await seed(env, 'tdoc-claude-code-docs', { title: 'Docs from Claude Code: publish, comment, revise | tdoc' });
+  await seed(env, 'tdoc-mcp-document-tool', { title: "MCP document tool: tdoc's MCP server | tdoc" });
   // Listed: Public, chosen explicitly.
   await seed(env, 'alice-public', { owner: alice });
   await seed(env, 'bob-public', { owner: bob });
@@ -116,13 +119,14 @@ function ldBlocks(page) {
     assert((r.headers.get('content-type') || '').startsWith('application/xml'), r.headers.get('content-type'));
     assert(/^public, max-age=\d+$/.test(r.headers.get('cache-control') || ''), r.headers.get('cache-control'));
     assert(text.startsWith('<?xml version="1.0" encoding="UTF-8"?>') && text.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'), 'not a sitemap');
-    for (const loc of ['https://tdoc.dev/', 'https://tdoc.dev/pricing', 'https://tdoc.dev/open-source-ai-docs', 'https://tdoc.dev/vs-notion-ai', 'https://tdoc.dev/feedback', 'https://tdoc.dev/d/alice-public', 'https://tdoc.dev/d/bob-public']) {
+    for (const loc of ['https://tdoc.dev/', 'https://tdoc.dev/pricing', 'https://tdoc.dev/open-source-ai-docs', 'https://tdoc.dev/vs-notion-ai', 'https://tdoc.dev/ai-document-editor', 'https://tdoc.dev/claude-code-docs', 'https://tdoc.dev/mcp-document-tool', 'https://tdoc.dev/feedback', 'https://tdoc.dev/d/alice-public', 'https://tdoc.dev/d/bob-public']) {
       assert(text.includes(`<loc>${loc}</loc>`), `missing ${loc}`);
     }
     assert(text.includes(`<loc>https://tdoc.dev/d/alice-public</loc><lastmod>${C2}</lastmod>`), 'lastmod is the latest version');
     for (const slug of NEVER) assert(!text.includes(slug), `${slug} leaked into the sitemap`);
     // Site pages are listed by their address, never again as /d/<slug>.
-    assert(!text.includes('/d/tornado-doc') && !text.includes('/d/tdoc-pricing') && !text.includes('/d/tdoc-open-source-ai-docs') && !text.includes('/d/tdoc-vs-notion-ai'), 'site page listed twice');
+    assert(!text.includes('/d/tornado-doc') && !text.includes('/d/tdoc-pricing') && !text.includes('/d/tdoc-open-source-ai-docs') && !text.includes('/d/tdoc-vs-notion-ai')
+      && !text.includes('/d/tdoc-ai-document-editor') && !text.includes('/d/tdoc-claude-code-docs') && !text.includes('/d/tdoc-mcp-document-tool'), 'site page listed twice');
     // Site pages that were never published are not listed.
     assert(!text.includes('/privacy') && !text.includes('/templates') && !text.includes('/start'), 'unpublished site page listed');
   });
@@ -218,10 +222,10 @@ function ldBlocks(page) {
 
   await t('robots.txt: AI training crawlers read tdoc pages and official guides only', async () => {
     const { text } = await call('/robots.txt');
-    const official = ['/', '/pricing', '/templates', '/start', '/privacy', '/terms', '/feedback', '/open-source-ai-docs', '/vs-notion-ai', '/d/tdoc-vs-notion-ai', '/llms.txt', '/llms-full.txt', '/SKILL.md', '/sitemap.xml',
+    const official = ['/', '/pricing', '/templates', '/start', '/privacy', '/terms', '/feedback', '/open-source-ai-docs', '/vs-notion-ai', '/d/tdoc-vs-notion-ai', '/ai-document-editor', '/claude-code-docs', '/mcp-document-tool', '/d/tdoc-mcp-document-tool', '/llms.txt', '/llms-full.txt', '/SKILL.md', '/sitemap.xml',
       '/d/connect-chatgpt', '/d/connect-chatgpt/v/3', '/d/connect-chatgpt/raw', '/d/tornado-doc/v/46/widget/x', '/d/tdoc-pricing', '/d/tdoc-sys-default/v/1', '/d/d-hctqbnme'];
     const userContent = ['/d/alice-public', '/d/alice-public/raw', '/d/connect-chatgpt-copy', '/d/tdoc-pricingx', '/@julie', '/@alice-writes', '/t/team-x', '/api/comments?slug=connect-chatgpt',
-      '/me', '/pricing-x', '/vs-notion-ai-x', '/open-source-ai-docs/x', '/?notice=x', '/feedback/connect', '/SKILL.md.bak'];
+      '/me', '/pricing-x', '/vs-notion-ai-x', '/open-source-ai-docs/x', '/ai-document-editor-x', '/claude-code-docs/x', '/mcp-document-tool.bak', '/?notice=x', '/feedback/connect', '/SKILL.md.bak'];
     for (const ua of ['GPTBot', 'ClaudeBot', 'anthropic-ai', 'Google-Extended', 'Applebot-Extended', 'CCBot', 'meta-externalagent', 'Amazonbot', 'Bytespider']) {
       for (const p of official) assert(robotsAllows(text, ua, p), `${ua} cannot fetch ${p}`);
       for (const p of userContent) assert(!robotsAllows(text, ua, p), `${ua} may fetch ${p}`);
