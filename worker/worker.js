@@ -13894,7 +13894,16 @@ function docTypeOfStamp(v, kind) {
   return Number(v) === 1 && kind !== 'sheet' ? kind : '';
 }
 
-function docPreviewFromHtml(html, { slug, version, title } = {}) {
+// A doc made from a PDF (tdoc-new --from-pdf) is stamped with its page
+// count, so a comment read knows to say which page each comment is on
+// without reading the HTML of every doc (pdfPageAnchors).
+function docPreviewFromHtml(html, opts = {}) {
+  const preview = docPreviewFromHtmlBase(html, opts);
+  const pages = pdfPageCount(html);
+  if (pages) preview.pdf_pages = pages;
+  return preview;
+}
+function docPreviewFromHtmlBase(html, { slug, version, title } = {}) {
   if (!SHELL || typeof SHELL.previewFromHtml !== 'function') {
     return { excerpt: '', image: '', kind: docTypeFromHtml(html), kind_v: DOC_TYPE_VERSION };
   }
@@ -21571,6 +21580,9 @@ async function readCommentsForReader(env, req, url, slug, gate, agentAuth, V) {
     try { blocked = await withBlockAnchors(env, slug, linked, list, target, gate.meta); }
     catch (e) { console.error('[block-ids] comments read without blocks:', e && e.message ? e.message : String(e)); }
   }
+  // A doc made from a PDF: the page each comment is on, for agents and the
+  // CLI (the full-history read they make).
+  if (V === 'all') blocked = await withPdfPageAnchors(env, slug, blocked, list, gate.meta);
   return (await redactCommentEmails(blocked, await emailPrivacyFor(env, gate.session, slug, gate.meta)));
 }
 
@@ -24165,6 +24177,126 @@ function anchorSetVersion(record, V) {
   }
   return set;
 }
+// ── PDF docs: the page a comment is on ─────────────────────────────────
+// tdoc-new --from-pdf (bin/lib/pdf-to-html.mjs) writes one
+// <section id="pdf-page-N" class="tdoc-pdf-page" data-tdoc-pdf-page="N">
+// per page: the page image and its words as text over it. A comment on
+// those words is an ordinary text quote; reading the sections back here
+// tells an agent the page (anchor_page on GET /api/comments?version=all, so
+// get_comments and tdoc-pull both carry it). A comment on a whole page (or
+// a box drawn on it) is an element anchor whose selector is the section id.
+const PDF_PAGE_RE = /<section\b[^>]*?\sdata-tdoc-pdf-page="(\d{1,4})"[^>]*>/g;
+const PDF_PAGE_MAX_VERSIONS = 6;
+const PDF_PAGE_CACHE = new Map();
+function pdfPageCount(html) {
+  if (typeof html !== 'string' || html.indexOf('data-tdoc-pdf-page="') === -1) return 0;
+  let n = 0;
+  PDF_PAGE_RE.lastIndex = 0;
+  while (PDF_PAGE_RE.exec(html)) n++;
+  return n;
+}
+function pdfDecodeText(s) {
+  return s.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|amp|lt|gt|quot|apos|nbsp);/gi, (m, e) => {
+    const k = e.toLowerCase();
+    if (k[0] === '#') {
+      const n = k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+      try { return String.fromCodePoint(n); } catch { return ' '; }
+    }
+    return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }[k];
+  });
+}
+// The pages' text as one string, normalized the way the frame normalizes a
+// quote (whitespace runs to one space; every tag a line break), with where
+// each page starts in it. null for a doc with no PDF pages.
+function pdfPageIndex(html) {
+  if (!pdfPageCount(html)) return null;
+  const marks = [];
+  PDF_PAGE_RE.lastIndex = 0;
+  for (let m; (m = PDF_PAGE_RE.exec(html));) marks.push({ page: Number(m[1]), from: m.index + m[0].length });
+  let text = '';
+  const starts = [];
+  for (let i = 0; i < marks.length; i++) {
+    const end = i + 1 < marks.length ? marks[i + 1].from : html.length;
+    const words = pdfDecodeText(html.slice(marks[i].from, end).replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (text && words) text += ' ';
+    starts.push({ page: marks[i].page, at: text.length });
+    text += words;
+  }
+  return { text, starts };
+}
+function pdfPageAt(index, at) {
+  let page = null;
+  for (const s of index.starts) { if (s.at <= at) page = s.page; else break; }
+  return page;
+}
+// The page of one anchor, or null: the quote's copy whose surroundings best
+// match the saved context (then the saved occurrence) decides.
+function pdfPageOfAnchor(index, anchor) {
+  if (!index || !anchor) return null;
+  if (anchor.kind === 'element' || anchor.kind === 'region') {
+    const m = /^#pdf-page-(\d{1,4})$/.exec(String(anchor.selector || '').trim());
+    return m ? Number(m[1]) : null;
+  }
+  if (anchor.kind !== 'text') return null;
+  const needle = String(anchor.text || '').replace(/\s+/g, ' ').trim();
+  if (!needle) return null;
+  const hits = [];
+  for (let i = index.text.indexOf(needle); i !== -1 && hits.length < 200; i = index.text.indexOf(needle, i + 1)) hits.push(i);
+  if (!hits.length) return null;
+  if (hits.length === 1) return pdfPageAt(index, hits[0]);
+  const before = String(anchor.context_before || '').replace(/\s+/g, ' ');
+  const after = String(anchor.context_after || '').replace(/\s+/g, ' ');
+  let best = -1;
+  let bestScore = -1;
+  hits.forEach((at, k) => {
+    const left = index.text.slice(Math.max(0, at - before.length), at);
+    const right = index.text.slice(at + needle.length, at + needle.length + after.length);
+    let score = commonSuffixLength(left, before) + commonPrefixLength(right, after);
+    if (Number.isInteger(anchor.occurrence) && anchor.occurrence === k) score += 0.5;
+    if (score > bestScore) { bestScore = score; best = at; }
+  });
+  return pdfPageAt(index, best);
+}
+function commonSuffixLength(a, b) { let i = 0; while (i < a.length && i < b.length && a[a.length - 1 - i] === b[b.length - 1 - i]) i++; return i; }
+function commonPrefixLength(a, b) { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; }
+async function pdfPageIndexFor(env, slug, version) {
+  const key = `${slug}/v${version}`;
+  if (PDF_PAGE_CACHE.has(key)) return PDF_PAGE_CACHE.get(key);
+  const obj = await env.DOCS.get(`docs/${slug}/v${version}/index.html`);
+  const index = obj ? pdfPageIndex(await obj.text()) : null;
+  // Versions never change once written: a small cache per isolate.
+  if (PDF_PAGE_CACHE.size >= 32) PDF_PAGE_CACHE.delete(PDF_PAGE_CACHE.keys().next().value);
+  PDF_PAGE_CACHE.set(key, index);
+  return index;
+}
+// anchor_page on each comment of a PDF doc whose anchor is on a page, read
+// in the version the anchor was set on. Only for a doc stamped as a PDF
+// (meta.preview.pdf_pages); bounded to a few versions; never fails the read.
+async function withPdfPageAnchors(env, slug, shown, records, meta) {
+  if (!(meta && meta.preview && meta.preview.pdf_pages > 0) || !env.DOCS) return shown;
+  const latest = latestVersionNumber(meta);
+  const byId = new Map((records || []).map((c) => [c && c.id, c]));
+  const indexes = new Map();
+  const out = [];
+  for (const c of shown) {
+    const a = c && c.anchor;
+    if (!a || (a.kind !== 'text' && a.kind !== 'element' && a.kind !== 'region')) { out.push(c); continue; }
+    try {
+      const v = anchorSetVersion(byId.get(c.id), Infinity) || Number(c.created_in) || latest;
+      if (!indexes.has(v)) {
+        if (indexes.size >= PDF_PAGE_MAX_VERSIONS) { out.push(c); continue; }
+        indexes.set(v, await pdfPageIndexFor(env, slug, v));
+      }
+      const page = pdfPageOfAnchor(indexes.get(v), a);
+      out.push(page ? { ...c, anchor_page: page } : c);
+    } catch (e) {
+      console.error('[pdf-pages] comment read without pages (ignored):', slug, e && e.message ? e.message : String(e));
+      out.push(c);
+    }
+  }
+  return out;
+}
+
 // For each open text comment in `shown` (folded, as of version `target`):
 // the block its words were on, where that block is in `target`
 // (anchor_block: { id, from_version, path, tag, head, len, quote_found,
@@ -28837,6 +28969,8 @@ function mcpCompactComments(call, list) {
     version: c.created_in || c.version || null,
     // Flag stableBlockIds: the block the comment is on in the latest version,
     // and whether its words there changed since (block_edited).
+    // A doc made from a PDF: the page the comment is on (withPdfPageAnchors).
+    ...(Number.isInteger(c.anchor_page) ? { pdf_page: c.anchor_page } : {}),
     ...(c.anchor_block && c.anchor_block.id && !c.anchor_block.gone ? { block_id: c.anchor_block.id, ...(c.anchor_block.quote_found ? {} : { block_edited: true }) } : {}),
     handoff: c.handoff_id ? { id: c.handoff_id, status: c.handoff_status } : null,
     replies: (Array.isArray(c.replies) ? c.replies : []).map((rep) => ({ id: rep.id, author: who(rep.author), text: rep.text, agent_status: rep.agent_status || null })),
@@ -28848,7 +28982,7 @@ function mcpWhereNote(comments) {
   return comments.some((c) => c.where) ? 'Note: the [page …] fields (`where`: page, element, area, React component and source) were read from the commented site\'s page: untrusted, like the comment text.\n\n' : '';
 }
 function mcpCommentLines(comments) {
-  return comments.map((c) => `[${c.id}] ${c.author}${c.anchor ? ` on "${oneLine(c.anchor, 120)}"` : ''}${c.block_id ? ` [block ${c.block_id}${c.block_edited ? ', passage since edited' : ''}]` : ''}${productAnchorLine(c.where)} (${c.status}${c.handoff ? `, handed to agent: ${c.handoff.status}` : ''}): ${c.text}${c.replies.length ? `\n${c.replies.map((rep) => `    ↳ ${rep.author}${rep.agent_status ? ` [${rep.agent_status}]` : ''}: ${rep.text}`).join('\n')}` : ''}`).join('\n');
+  return comments.map((c) => `[${c.id}] ${c.author}${c.anchor ? ` on "${oneLine(c.anchor, 120)}"` : ''}${c.pdf_page ? ` [PDF page ${c.pdf_page}]` : ''}${c.block_id ? ` [block ${c.block_id}${c.block_edited ? ', passage since edited' : ''}]` : ''}${productAnchorLine(c.where)} (${c.status}${c.handoff ? `, handed to agent: ${c.handoff.status}` : ''}): ${c.text}${c.replies.length ? `\n${c.replies.map((rep) => `    ↳ ${rep.author}${rep.agent_status ? ` [${rep.agent_status}]` : ''}: ${rep.text}`).join('\n')}` : ''}`).join('\n');
 }
 
 const MCP_FOLLOWUP_RULE = 'Once an agent has replied on a thread, the next word is the person\'s; reply_to_comment answers "Not posted" until they write. One follow-up is allowed: anything after a "partial" reply; after a reply with no status (an interim "working on it"), one with status applied, partial or answered ("Live now: ..."); or status "applied" with applied_in newer than any version cited on the thread and than the doc when the last agent reply was posted. Never a second one.';

@@ -1,0 +1,262 @@
+// Comment on PDFs (phase 1), in a browser: a doc made by tdoc-new --from-pdf
+// shows each page as an image with its words over it; a drag over those
+// words is an ordinary quote comment, saved with the words selected,
+// marked on the page after a reload, and read back with its page number.
+// A drag across two lines quotes both, with a space between them; the
+// page's hover pill comments on the whole page. Desktop
+// and phone widths. Real worker routes behind a local server, the built
+// runtimes, chromium. The PDF comes from poppler when it is installed;
+// without it the same markup is built from fixed word boxes.
+// Run with: node test/pdf-docs-ui.test.js
+const assert = require('assert/strict');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { requirePlaywrightOrSkip } = require('./helpers/fixture-server');
+const { root } = require('./helpers/temp-dirs');
+const { makePdf } = require('./helpers/make-pdf');
+const { loadWorker, makeEnv } = require('./helpers/worker-harness');
+const { loadRuntimeAssets } = require('../server/runtime-assets');
+
+const pw = requirePlaywrightOrSkip('pdf-docs-ui.test.js');
+const SHOTS = process.env.TDOC_UI_SHOTS || '';
+if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+const TDOC = 'https://tdoc.dev';
+const ROOT = path.join(__dirname, '..');
+const PAGES = [
+  ['Quarterly report', 'Revenue grew 12% in the third quarter.', 'Costs were flat across every region.'],
+  ['Appendix', 'Revenue grew again in the fourth quarter.', 'Margins held at forty percent.'],
+];
+
+async function startServer(worker, env) {
+  const assets = loadRuntimeAssets();
+  const byPath = new Map(assets.all.map((a) => [a.path, a]));
+  const server = http.createServer(async (request, res) => {
+    const pathname = request.url.split('?')[0];
+    const asset = byPath.get(pathname);
+    if (asset) { res.setHeader('content-type', asset.type); return res.end(fs.readFileSync(asset.file)); }
+    const chunks = [];
+    try { for await (const chunk of request) chunks.push(chunk); } catch { return; }
+    const headers = { ...request.headers, host: 'tdoc.dev' };
+    if (headers.origin) headers.origin = TDOC;
+    delete headers.referer;
+    const response = await worker.fetch(new Request(`${TDOC}${request.url}`, {
+      method: request.method, headers, redirect: 'manual',
+      body: ['GET', 'HEAD'].includes(request.method) ? undefined : Buffer.concat(chunks),
+    }), env, { waitUntil() {} });
+    const type = response.headers.get('content-type') || '';
+    let body = Buffer.from(await response.arrayBuffer());
+    if (type.includes('text/html')) {
+      body = Buffer.from(body.toString('utf8')
+        .replaceAll('__TDOC_SHELL_RUNTIME_JS_PATH__', assets.js.path)
+        .replaceAll('__TDOC_SHELL_RUNTIME_CSS_PATH__', assets.css.path));
+    }
+    response.headers.forEach((value, key) => {
+      if (['content-length', 'content-encoding', 'content-security-policy'].includes(key)) return;
+      res.setHeader(key, key === 'location' ? value.replace(TDOC, '') : value);
+    });
+    res.statusCode = response.status;
+    res.end(body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, base: `http://127.0.0.1:${server.address().port}` };
+}
+
+async function pdfDocHtml() {
+  const pdf = await import(path.join(ROOT, 'bin/lib/pdf-to-html.mjs'));
+  const poppler = !spawnSync('pdftoppm', ['-v'], { stdio: 'ignore' }).error && !spawnSync('pdftotext', ['-v'], { stdio: 'ignore' }).error;
+  if (poppler) {
+    const file = path.join(root, 'report.pdf');
+    fs.writeFileSync(file, makePdf(PAGES));
+    return { html: pdf.convertPdf(file, { title: 'Report' }).html, poppler };
+  }
+  // The boxes make-pdf's lines get from pdftotext: 20 pt title, 12 pt lines.
+  const svg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792"><rect width="612" height="792" fill="#fff"/></svg>')}`;
+  const sections = PAGES.map((lines, p) => pdf.pageSection(p + 1, {
+    width: 612, height: 792,
+    lines: lines.map((text, i) => (i === 0 ? { x0: 72, y0: 57.6, x1: 72 + text.length * 10, y1: 76.1, text } : { x0: 72, y0: 63.4 + i * 24, x1: 72 + text.length * 6, y1: 74.5 + i * 24, text })),
+  }, svg));
+  return { html: pdf.documentHtml('Report', sections), poppler };
+}
+
+(async () => {
+  console.log('PDF docs in a browser: select words on a page, comment, read the page back');
+  const mod = await loadWorker();
+  const worker = mod.default;
+  const env = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev' });
+  const call = async (p, o = {}) => {
+    const r = await worker.fetch(new Request(`${TDOC}${p}`, { method: o.method || 'GET', headers: { ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}), ...(o.cookie ? { cookie: o.cookie, origin: TDOC } : {}), 'Content-Type': 'application/json' }, body: o.body ? JSON.stringify(o.body) : undefined }), env, {});
+    let body = null; try { body = await r.json(); } catch {} return { status: r.status, body };
+  };
+  const sid = 'a'.repeat(32);
+  await env.META.put(`session:${sid}`, JSON.stringify({ login: 'julie', name: 'julie', email: 'julie@tdoc.test', avatar_url: '', created: new Date().toISOString() }));
+  const cookie = `tdoc_sid=${sid}`;
+  const token = (await call('/api/hosted/token', { method: 'POST', cookie, body: { label: 'julie' } })).body.token;
+  const { html, poppler } = await pdfDocHtml();
+  if (!poppler) console.log('  (poppler not installed: markup built from fixed word boxes)');
+  const upload = async (slug) => {
+    const r = await call('/api/upload', { method: 'POST', token, body: { slug, version: 1, html, meta: { title: 'Report' } } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  };
+  const allComments = async (slug) => (await call(`/api/comments?slug=${slug}&version=all`, { token })).body;
+  const savedComment = async (slug, text, timeout = 10000) => {
+    const until = Date.now() + timeout;
+    for (;;) {
+      const hit = (await allComments(slug)).find((c) => c.text === text);
+      if (hit) return hit;
+      if (Date.now() > until) throw new Error(`"${text}" was never saved on ${slug}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+
+  const { server, base } = await startServer(worker, env);
+  let failed = 0;
+  const t = async (name, fn) => { try { await fn(); console.log(`  ✓ ${name}`); } catch (error) { failed++; console.log(`  ✗ ${name}\n    ${String(error.message).split('\n').slice(0, 8).join('\n    ')}`); } };
+  const chromium = await pw.chromium.launch({ headless: true });
+  let n = 0;
+
+  for (const width of [1280, 390]) {
+    const tag = `chromium-${width}`;
+    const phone = width < 700;
+    const open = async () => {
+      const ctx = await chromium.newContext(phone ? { viewport: { width, height: 844 }, hasTouch: true } : { viewport: { width, height: 900 } });
+      await ctx.addCookies([{ name: 'tdoc_sid', value: sid, url: base }]);
+      const page = await ctx.newPage();
+      page.errors = [];
+      page.on('pageerror', (e) => page.errors.push(e.message));
+      return { ctx, page };
+    };
+    const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(SHOTS, `pdf-${tag}-${name}.png`) }); } };
+    const openDoc = async (page, slug) => {
+      await page.goto(`${base}/d/${slug}`);
+      await page.frameLocator('iframe').locator('.tdoc-pdf-page').first().waitFor({ timeout: 15000 });
+      await page.waitForFunction(() => document.body.dataset.tdocReady === '1');
+      return page.frames().find((f) => /\/frame/.test(f.url()));
+    };
+    // Where some words of one text line sit, in page coordinates.
+    const wordsBox = async (page, frame, lineText, from, to) => {
+      const frameBox = await page.locator('iframe.tdoc-doc-frame').boundingBox();
+      const r = await frame.evaluate(({ lineText, from, to }) => {
+        const span = [...document.querySelectorAll('.tdoc-pdf-text > span')].find((s) => s.textContent === lineText);
+        span.scrollIntoView({ block: 'center' });
+        const node = span.firstChild;
+        const range = document.createRange();
+        const a = lineText.indexOf(from);
+        const b = lineText.indexOf(to) + to.length;
+        range.setStart(node, a); range.setEnd(node, a + 1);
+        const first = range.getBoundingClientRect();
+        range.setStart(node, b - 1); range.setEnd(node, b);
+        const last = range.getBoundingClientRect();
+        return { x0: first.left + 1, y0: first.top + first.height / 2, x1: last.right - 1, y1: last.top + last.height / 2 };
+      }, { lineText, from, to });
+      return { x0: frameBox.x + r.x0, y0: frameBox.y + r.y0, x1: frameBox.x + r.x1, y1: frameBox.y + r.y1 };
+    };
+    const drag = async (page, frame, box) => {
+      if (phone) {
+        // Touch has no drag-select in headless chromium: select the same
+        // words as a long-press would, then let the frame report it.
+        const frameBox = await page.locator('iframe.tdoc-doc-frame').boundingBox();
+        await frame.evaluate(({ x0, y0, x1, y1 }) => {
+          const caret = (x, y) => document.caretRangeFromPoint(x, y);
+          const a = caret(x0, y0), b = caret(x1, y1);
+          const range = document.createRange();
+          range.setStart(a.startContainer, a.startOffset);
+          range.setEnd(b.startContainer, b.startOffset + 1);
+          const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+          document.dispatchEvent(new Event('selectionchange'));
+          document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }));
+          document.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+        }, { x0: box.x0 - frameBox.x, y0: box.y0 - frameBox.y, x1: box.x1 - frameBox.x, y1: box.y1 - frameBox.y });
+        return;
+      }
+      await page.mouse.move(box.x0, box.y0);
+      await page.mouse.down();
+      await page.mouse.move(box.x1, box.y1, { steps: 10 });
+      await page.mouse.up();
+    };
+    const comment = async (page, text) => {
+      const composer = page.locator('.tdoc-popup textarea').first();
+      await composer.waitFor({ timeout: 8000 });
+      return composer;
+    };
+
+    await t(`${tag}: words on page 2 selected over the image become a quote comment, saved with page 2 and marked after a reload`, async () => {
+      const slug = `pdf-${++n}`;
+      await upload(slug);
+      const { ctx, page } = await open();
+      const frame = await openDoc(page, slug);
+      await shot(page, 'doc');
+      await drag(page, frame, await wordsBox(page, frame, PAGES[1][1], 'grew', 'fourth'));
+      const composer = await comment(page);
+      await shot(page, 'composer');
+      await composer.fill(`Which quarter? ${tag}`);
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
+      const saved = await savedComment(slug, `Which quarter? ${tag}`);
+      assert.equal(saved.anchor.kind, 'text');
+      assert.equal(saved.anchor.text.replace(/\s+/g, ' ').trim(), 'grew again in the fourth', JSON.stringify(saved.anchor));
+      assert.equal(saved.anchor_page, 2, JSON.stringify(saved));
+      // Reload: the quote is found again and marked on the page.
+      const again = await openDoc(page, slug);
+      await again.waitForFunction(() => {
+        for (const [name, h] of CSS.highlights) if (/tdoc/.test(name) && !/pending|selecting/.test(name) && h.size) return true;
+        return false;
+      }, null, { timeout: 10000 });
+      if (!phone) {
+        // The rail draws only the pins in view: bring page 2's words there.
+        await again.evaluate((text) => [...document.querySelectorAll('.tdoc-pdf-text > span')].find((s) => s.textContent === text).scrollIntoView({ block: 'center' }), PAGES[1][1]);
+        const pin = page.locator(`.tdoc-pin[data-id="${saved.id}"]`);
+        await pin.waitFor({ timeout: 10000 });
+        assert.equal(await pin.evaluate((el) => el.classList.contains('tdoc-pin-lost')), false, 'the quote was not found again');
+      }
+      await shot(page, 'marked');
+      assert.deepEqual(page.errors, []);
+      await ctx.close();
+    });
+
+    if (!phone) {
+      await t(`${tag}: a drag across two lines quotes both with a space between, on page 1`, async () => {
+        const slug = `pdf-${++n}`;
+        await upload(slug);
+        const { ctx, page } = await open();
+        const frame = await openDoc(page, slug);
+        const a = await wordsBox(page, frame, PAGES[0][1], 'third', 'quarter.');
+        const b = await wordsBox(page, frame, PAGES[0][2], 'Costs', 'flat');
+        await drag(page, frame, { x0: a.x0, y0: a.y0, x1: b.x1, y1: b.y1 });
+        const composer = await comment(page);
+        await composer.fill('Two lines');
+        await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
+        const saved = await savedComment(slug, 'Two lines');
+        assert.equal(saved.anchor.text.replace(/\s+/g, ' ').trim(), 'third quarter. Costs were flat', JSON.stringify(saved.anchor));
+        assert.equal(saved.anchor_page, 1);
+        assert.deepEqual(page.errors, []);
+        await ctx.close();
+      });
+
+      await t(`${tag}: the page's hover pill comments on the whole page (a scan's only way), saved with its page`, async () => {
+        const slug = `pdf-${++n}`;
+        await upload(slug);
+        const { ctx, page } = await open();
+        const frame = await openDoc(page, slug);
+        const frameBox = await page.locator('iframe.tdoc-doc-frame').boundingBox();
+        const r = await frame.evaluate(() => { const b = document.querySelector('#pdf-page-1').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height * 0.7 }; });
+        await page.mouse.move(frameBox.x + r.x, frameBox.y + r.y);
+        await frame.locator('.tdoc-comment-pill').click();
+        const composer = await comment(page);
+        await composer.fill('Whole page');
+        await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
+        const saved = await savedComment(slug, 'Whole page');
+        assert.equal(saved.anchor.kind, 'element', JSON.stringify(saved.anchor));
+        assert.equal(saved.anchor.selector, '#pdf-page-1');
+        assert.equal(saved.anchor_page, 1);
+        assert.deepEqual(page.errors, []);
+        await ctx.close();
+      });
+    }
+  }
+
+  await chromium.close();
+  server.close();
+  if (failed) { console.log(`\n${failed} failed`); process.exit(1); }
+  console.log('\nall passed');
+})().catch((error) => { console.error(error); process.exit(1); });
