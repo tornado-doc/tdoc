@@ -27,7 +27,7 @@ t('the page runs no author JavaScript', () => {
 t('/pricing uses the shared landing-doc route, hosted and local', () => {
   assert(/const PRICING_SLUG = 'tdoc-pricing'/.test(worker), 'PRICING_SLUG missing');
   assert(/if \(p === '\/pricing'[\s\S]*?landingResponse\(env, req, PRICING_SLUG\)/.test(worker), '/pricing does not use landingResponse');
-  assert(/if \(p === '\/pricing'[\s\S]*?Location: `\/d\/tdoc-pricing\/v\/\$\{latest\}`/.test(server), 'local /pricing alias missing');
+  assert(/SITE_PAGE_ALIASES = \{[^}]*'\/pricing': 'tdoc-pricing'/.test(server), 'local /pricing alias missing');
   assert(/upload tdoc-pricing\s+landing\/tdoc-pricing 1/.test(workflow), 'publish-landing does not ship the pricing doc');
 });
 

@@ -49,7 +49,20 @@ const ONBOARD_SLUGS = new Set(['tornado-doc', 'tdoc-start']);
 // The site pages (the worker's SITE_PATHS) and their share card: a designed
 // 1200x630 PNG in assets/, drawn from tools/home-card/card.html. Same path and
 // alt as worker HOME_CARD_PATH / HOME_CARD_ALT (test/no-drift.test.js).
-const SITE_PAGE_SLUGS = new Set(['tornado-doc', 'tdoc-start', 'tdoc-templates', 'tdoc-pricing', 'tdoc-privacy']);
+const SITE_PAGE_SLUGS = new Set(['tornado-doc', 'tdoc-start', 'tdoc-templates', 'tdoc-pricing', 'tdoc-privacy', 'tdoc-open-source-ai-docs', 'tdoc-vs-notion-ai']);
+// Local aliases for the site pages: the hosted path -> the doc behind it
+// (worker.js SITE_PATHS). `/` and `/start` have routes of their own.
+const SITE_PAGE_ALIASES = {
+  '/pricing': 'tdoc-pricing',
+  '/privacy': 'tdoc-privacy',
+  '/open-source-ai-docs': 'tdoc-open-source-ai-docs',
+  '/vs-notion-ai': 'tdoc-vs-notion-ai',
+};
+// The homepage's search title and description: what Google shows for
+// tdoc.dev. The product is tdoc; Tornado is the org behind it and stays only
+// in JSON-LD alternateName. Pinned identical in worker.js and server.js.
+const HOME_SEO_TITLE = 'tdoc: Open-source AI docs your agent writes';
+const HOME_SEO_DESCRIPTION = 'Open-source AI docs: your agent (Claude Code, Codex, ChatGPT, Cursor) writes the doc, you comment, it rewrites. Free.';
 const HOME_CARD_PATH = '/tdoc_home-card-v3.png';
 const HOME_CARD_ALT = 'tdoc: Your AI-native docs. Agents draft, you comment, they rewrite. A Sheets launch plan with comments from Julie and Serena and a reply from Claude.';
 // ---- onboarding (shared with server.js; test/no-drift.test.js pins these) ----
@@ -1397,9 +1410,9 @@ function shellDocument(slug, version, nonce, reqUrl) {
   // (HOME_CARD_PATH there); every other local doc keeps the square logo.
   const isSitePage = SITE_PAGE_SLUGS.has(slug);
   const seo = pageUrl ? {
-    title: isLanding ? 'Tornado: AI Native Docs' : title,
+    title: isLanding ? HOME_SEO_TITLE : title,
     description: isLanding
-      ? 'Your AI-native docs. Agents draft; you comment; they rewrite. Open source and free.'
+      ? HOME_SEO_DESCRIPTION
       : (description || 'A local tdoc.'),
     url: pageUrl,
     image: `${new URL(pageUrl).origin}${isSitePage ? HOME_CARD_PATH : '/tdoc_logo-v2.png'}`,
@@ -1407,7 +1420,7 @@ function shellDocument(slug, version, nonce, reqUrl) {
     type: isLanding ? 'website' : 'article',
   } : null;
   return SHELL.shellHtml({
-    title: isLanding ? 'Tornado: AI Native Docs' : title,
+    title: isLanding ? HOME_SEO_TITLE : title,
     nonceAttr,
     cfgJson,
     // The same "you're viewing v<n>" strip the worker shows: a doc with a
@@ -2055,22 +2068,15 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
-  // Same alias for `/pricing`, when the pricing doc is on this host.
-  if (p === '/pricing' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const meta = readJson(path.join(ROOT, 'tdoc-pricing', 'meta.json'), {});
+  // Same alias for the other site pages (/pricing, /privacy, ...), when the
+  // doc is on this host. SITE_PAGE_ALIASES maps each path to its slug.
+  if (Object.hasOwn(SITE_PAGE_ALIASES, p) && (req.method === 'GET' || req.method === 'HEAD')) {
+    const slug = SITE_PAGE_ALIASES[p];
+    const meta = readJson(path.join(ROOT, slug, 'meta.json'), {});
     const versions = Array.isArray(meta.versions) ? meta.versions : [];
     const latest = versions.map((item) => Number(item && item.n)).filter(Number.isFinite).sort((a, b) => b - a)[0];
-    if (!latest) return send(res, 404, 'Not found: tdoc-pricing');
-    res.writeHead(302, { Location: `/d/tdoc-pricing/v/${latest}`, 'Cache-Control': 'no-store' });
-    return res.end();
-  }
-
-  if (p === '/privacy' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const meta = readJson(path.join(ROOT, 'tdoc-privacy', 'meta.json'), {});
-    const versions = Array.isArray(meta.versions) ? meta.versions : [];
-    const latest = versions.map((item) => Number(item && item.n)).filter(Number.isFinite).sort((a, b) => b - a)[0];
-    if (!latest) return send(res, 404, 'Not found: tdoc-privacy');
-    res.writeHead(302, { Location: `/d/tdoc-privacy/v/${latest}`, 'Cache-Control': 'no-store' });
+    if (!latest) return send(res, 404, `Not found: ${slug}`);
+    res.writeHead(302, { Location: `/d/${slug}/v/${latest}`, 'Cache-Control': 'no-store' });
     return res.end();
   }
 
