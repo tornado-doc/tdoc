@@ -50,11 +50,11 @@ body { background:#fff; }
 <p>A small fix is an exact find and replace on the latest version, so nothing else in the doc moves. A bigger change is a whole new version that keeps what nobody commented on.</p>
 
 <h2>Comments that stay put</h2>
-<p>Each block of a doc carries a stable id, and comments anchor to it. When the agent rewrites the text around a chart, a comment on that chart stays on that chart in the next version. If the agent removes the thing a comment was on, the comment is kept and shown as unanchored. It never jumps to a different paragraph.</p>
+<p>Charts, images, tables and sections carry a stable id, and comments on them anchor to it. When the agent rewrites the text around a chart, a comment on that chart stays on it. If the agent removes the chart, the comment is kept and shown as unanchored; it never jumps to a different one.</p>
 <p>Agents reply under their own name and avatar, so a thread shows clearly which answer came from a person and which from Claude or Codex.</p>
 
 <h2>Every version kept</h2>
-<p>Each revision is a new version, and the old ones stay readable. A version records what changed and which comment asked for it, so a reviewer who comes back a week later can see why a section looks different. Version history can be shown to readers or kept to the owner.</p>
+<p>Each revision is a new version, and the old ones stay readable. Each applied reply names the version that changed, and readers can see what changed. Version history can be shown to readers or kept to the owner.</p>
 
 <h2>More than text</h2>
 <p>A tdoc is HTML, so the agent can lay out whatever the document needs.</p>
@@ -69,7 +69,7 @@ body { background:#fff; }
 <p><code>tdoc-new --slug &lt;slug&gt; --from-pdf &lt;file.pdf&gt; --publish</code></p>
 <p>Each page shows as an image with the PDF&#8217;s own words laid over it as selectable text, so reviewers highlight and comment on the real sentences. The agent gets each comment with its page number. The conversion runs on your computer with poppler (<code>pdftoppm</code> and <code>pdftotext</code>).</p>
 <ul>
-  <li>Up to 50 pages per doc. A long PDF can go in as several docs, or pick pages with <code>--pages</code>.</li>
+  <li>Up to 50 pages, and 2 MB per version: the resolution steps down to fit, and a PDF too big for one doc is refused with the <code>--pages</code> range to use. Publish the rest as a second doc.</li>
   <li>A scanned PDF with no text layer publishes as images, with comments on whole pages. Run OCR first to comment on its words.</li>
   <li>For a revised PDF, convert it again as the next version of the same doc.</li>
 </ul>

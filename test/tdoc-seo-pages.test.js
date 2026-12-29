@@ -139,6 +139,10 @@ const metaContent = (html, key) => {
     assert(html.includes('--from-pdf') && /--from-pdf\)/.test(tdocNew), 'tdoc-new --from-pdf missing from the page or the CLI');
     assert(html.includes('--pages') && /--pages\)/.test(tdocNew), '--pages');
     assert(/up to 50 pages/.test(tdocNew) && /Up to 50 pages/.test(html), 'PDF page limit out of step with tdoc-new');
+    assert(/most 2 MB/.test(tdocNew) && /2 MB per version/.test(html), 'PDF size limit out of step with tdoc-new');
+    // Stable ids on every block are behind a dev flag (stableBlockIdsAllowed);
+    // the page may only claim them for charts, images, tables and sections.
+    assert(!/Each block of a doc carries a stable id/.test(html), 'claims stable ids on every block');
     assert(/--from-csv/.test(tdocNew) && /--from-xlsx/.test(tdocNew) && /CSV, TSV or Excel/.test(html), 'sheet import claim');
     assert(/data-tdoc-slide/.test(fs.readFileSync(path.join(root, 'SKILL.md'), 'utf8')), 'slides claim: SKILL.md no longer has slides');
     assert(/no live co-editing/.test(html) && /no track-changes view/.test(html), 'hides what tdoc lacks');
@@ -189,6 +193,8 @@ const metaContent = (html, key) => {
       assert(html.includes(prompt) && new RegExp(`^  ${prompt}: \\{`, 'm').test(worker), `prompt ${prompt}`);
     }
     assert(html.includes('https://tdoc.dev/mcp') && html.includes('https://tdoc.dev/mcp/server-card'), 'connect URL / server card');
+    // The Vercel target serves no /mcp: self-hosting the server means Cloudflare.
+    assert(!/Vercel/.test(html), '/mcp-document-tool implies the MCP server runs on Vercel');
     assert(/timeout_seconds: \{ type: 'integer', minimum: 1, maximum: 25 \}/.test(worker) && /up to 25 seconds/.test(html), 'wait_for_comments timeout out of step');
   });
 
