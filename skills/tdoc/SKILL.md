@@ -141,6 +141,23 @@ it when the data is kept up to date elsewhere or used by several pages; a
 small settled table stays a plain `<table>` (sheets.md, "Embed, or a table
 in the page?").
 
+### PDFs
+
+To share a PDF for comments, convert it; do not retype it or describe it:
+`tdoc-new --slug <slug> --from-pdf <file.pdf> [--pages 1-20] [--title "<t>"]
+--publish`. Each page shows as an image with its words selectable over it,
+so readers comment on the PDF's own text, and `get_comments` / `tdoc-pull`
+give the page (`[PDF page N]`, `anchor_page`) with the quote. It needs
+poppler (`pdftoppm`, `pdftotext`: `brew install poppler` or
+`apt-get install poppler-utils`). Limits: 50 pages per doc, and one version
+holds 2 MB with the page images inlined, so the resolution steps down to fit
+and a PDF that cannot fit is refused with the `--pages` range to use (about
+10 dense pages at full sharpness, about 40 at the lowest); publish a long
+PDF as several docs. A scanned PDF with no text layer publishes as images
+only (comments on a whole page); OCR it first (`ocrmypdf`) to comment on its
+words. Answer a PDF comment by replying; a new version means converting the
+revised PDF again with `--version next`.
+
 ### Existing documents and comment handoff
 
 The handoff line a reader copies from a published doc is:

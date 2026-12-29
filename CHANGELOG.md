@@ -8,6 +8,18 @@ file and `.claude-plugin/plugin.json`.
 
 ### Added
 
+- **Comment on PDFs (phase 1).** `tdoc-new --slug <slug> --from-pdf <file>
+  [--pages A-B] --publish` turns a PDF into a doc: each page is its image
+  with the page's words laid over it as transparent text (poppler's
+  `pdftoppm` and `pdftotext -bbox-layout`, run on the author's machine), so
+  a reader selects the PDF's own words and comments as on any doc. Comments
+  read with `version=all` (`get_comments`, `wait_for_comments`, `tdoc-pull`)
+  carry `anchor_page`, shown to agents as `[PDF page N]`; a comment on a
+  whole page (its hover pill) carries it too. Images are inlined, so a doc
+  holds what fits one 2 MB version (the resolution steps down to fit; up to
+  50 pages); a PDF that cannot fit is refused with the `--pages` range to
+  use. A scanned PDF publishes as images, with a warning.
+
 - **PR previews serve the real homepage, and so does the comparison harness.**
   A preview seeded only the demo doc, so its `/` answered with the neutral
   fallback page: anything touching site chrome — a mark, a bar control, a

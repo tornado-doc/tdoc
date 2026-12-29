@@ -31,6 +31,15 @@
 #   --from-xlsx <path>         one tab per worksheet (needs SheetJS: npm ci).
 #                              --title defaults to the file name. Implies
 #                              --custom-template (a sheet is a wide page).
+#     OR a PDF, each page shown as an image with its words selectable over
+#     it, so readers comment on the PDF's text (needs poppler: pdftoppm and
+#     pdftotext):
+#   --from-pdf <path>          up to 50 pages, inlined into one version of at
+#                              most 2 MB (resolution steps down to fit; a PDF
+#                              that cannot fit is refused). A scanned PDF with
+#                              no text layer publishes as images only.
+#   --pages <A-B>              with --from-pdf: publish only these pages.
+#                              --title defaults to the file name.
 #
 # Optional:
 #   --prompt "<one-line>"      prompt-of-record stored in meta.json (defaults
@@ -86,6 +95,8 @@ HTML_FILE=""
 HTML_STDIN=0
 FROM_SHEET=""
 FROM_KIND=""
+FROM_PDF=""
+PDF_PAGES=""
 WIDGETS_DIR=""
 PREVIEW_FILE=""
 PROMPT=""
@@ -114,6 +125,8 @@ while [ $# -gt 0 ]; do
     --html-stdin) HTML_STDIN=1; shift ;;
     --from-csv|--from-tsv|--from-xlsx)
       FROM_KIND="${1#--from-}"; FROM_SHEET="${2:-}"; [ -n "$FROM_SHEET" ] || die "$1 needs a file"; shift 2 ;;
+    --from-pdf)   FROM_PDF="${2:-}"; [ -n "$FROM_PDF" ] || die "--from-pdf needs a file"; shift 2 ;;
+    --pages)      PDF_PAGES="${2:-}"; [ -n "$PDF_PAGES" ] || die "--pages needs a page range, e.g. 1-20"; shift 2 ;;
     --widgets-dir) WIDGETS_DIR="${2:-}"; shift 2 ;;
     --preview-file) PREVIEW_FILE="${2:-}"; shift 2 ;;
     --prompt)     PROMPT="${2:-}"; shift 2 ;;
@@ -128,7 +141,7 @@ while [ $# -gt 0 ]; do
     --first-doc)  FIRST_DOC=1; shift ;;
     --no-server)  NO_SERVER=1; shift ;;   # scaffold only — skip serving (CI / programmatic callers)
     -h|--help)
-      sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,77p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -167,6 +180,30 @@ if [ -n "$FROM_SHEET" ]; then
   HTML_FILE="$SHEET_HTML"
   # A sheet is a wide, self-styled page; the house column would squeeze it.
   if [ "$STYLE" = "default" ]; then CUSTOM_TEMPLATE=1; fi
+fi
+
+# A PDF becomes the v1 HTML the same way: one image + text layer per page.
+if [ -n "$FROM_PDF" ]; then
+  if [ -n "$HTML_FILE" ] || [ "$HTML_STDIN" = "1" ] || [ -n "$FROM_SHEET" ]; then
+    die "--from-pdf replaces --html-file / --html-stdin / --from-$FROM_KIND; use one"
+  fi
+  [ -f "$FROM_PDF" ] || die "--from-pdf file not found: $FROM_PDF"
+  if [ -z "$TITLE" ]; then
+    TITLE="$(basename "$FROM_PDF")"
+    TITLE="${TITLE%.*}"
+  fi
+  SHEET_HTML="$(mktemp "${TMPDIR:-/tmp}/tdoc-pdf.XXXXXX" 2>/dev/null || mktemp /tmp/tdoc-pdf.XXXXXX)"
+  PDF_ARGS=(--title "$TITLE")
+  if [ -n "$PDF_PAGES" ]; then PDF_ARGS+=(--pages "$PDF_PAGES"); fi
+  if [ "$QUIET" = "1" ]; then PDF_ARGS+=(--quiet); fi
+  if ! node "$(cd "$(dirname "$0")" && pwd)/lib/pdf-to-html.mjs" "${PDF_ARGS[@]}" "$FROM_PDF" > "$SHEET_HTML"; then
+    exit 1
+  fi
+  HTML_FILE="$SHEET_HTML"
+  # Pages are images on a grey desk, not prose in the house column.
+  if [ "$STYLE" = "default" ]; then CUSTOM_TEMPLATE=1; fi
+elif [ -n "$PDF_PAGES" ]; then
+  die "--pages goes with --from-pdf"
 fi
 
 [ -n "$SLUG" ]  || die "--slug required"

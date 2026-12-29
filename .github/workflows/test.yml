@@ -39,6 +39,10 @@ jobs:
       # jq is needed by the CLI tests that drive bin/tdoc-* hermetically.
       - name: Ensure jq
         run: jq --version || sudo apt-get update && sudo apt-get install -y jq
+      # poppler (pdftoppm, pdftotext) is what tdoc-new --from-pdf converts
+      # with; test/pdf-docs.test.js skips its converter runs without it.
+      - name: Ensure poppler
+        run: pdftoppm -v || (sudo apt-get update && sudo apt-get install -y poppler-utils)
       - name: Run offline tests
         run: npm test
         env:
