@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open-source AI document editor | tdoc</title>
+<meta name="description" content="tdoc is an open-source AI document editor: your agent writes the doc, you comment on any part, it publishes the next version. Tables, sheets, slides, PDFs.">
+<link rel="canonical" href="https://tdoc.dev/ai-document-editor">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://tdoc.dev/ai-document-editor">
+<meta property="og:title" content="Open-source AI document editor: tdoc">
+<meta property="og:description" content="tdoc is an open-source AI document editor: your agent writes the doc, you comment on any part, it publishes the next version. Tables, sheets, slides, PDFs.">
+<meta name="twitter:title" content="Open-source AI document editor: tdoc">
+<meta name="twitter:description" content="tdoc is an open-source AI document editor: your agent writes the doc, you comment on any part, it publishes the next version. Tables, sheets, slides, PDFs.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<style>
+body { background:#fff; }
+  .wrap { font-family:"Inter",system-ui,-apple-system,sans-serif; color:#0a0a0a; font-size:17px; line-height:1.65; }
+  .wrap h1 { font-weight:600; font-size:clamp(34px,5vw,48px); letter-spacing:-.03em; line-height:1.08; margin:0 0 10px; }
+  .wrap h2 { font-weight:600; letter-spacing:-.015em; font-size:24px; margin:44px 0 10px; }
+  .wrap h3 { font-weight:600; font-size:17px; margin:24px 0 4px; }
+  .wrap ul, .wrap ol { padding-left:22px; }
+  .wrap li { margin:4px 0; }
+  .sub { color:#555; font-size:19px; margin:0 0 26px; }
+  .note { border-top:1px solid #e5e5e5; padding-top:12px; margin:22px 0; color:#555; font-size:15px; }
+  .wrap a { color:rgba(10,10,10,.6); text-decoration:none; border-bottom:1px solid rgba(10,10,10,.2); }
+.wrap a.back { display:inline-flex; align-items:center; gap:6px; margin:0 0 26px; font-size:13.5px; font-weight:600; color:#555; text-decoration:none; border-bottom:none; }
+.wrap a.back:hover { color:#0a0a0a; }
+.back svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+.wrap table { border-collapse:collapse; width:100%; margin:18px 0 8px; font-size:15px; line-height:1.5; }
+.wrap th, .wrap td { text-align:left; vertical-align:top; padding:9px 10px; border-top:1px solid #e5e5e5; }
+.wrap thead th { border-top:0; font-weight:600; }
+.wrap td:first-child { color:#555; }
+.tablewrap { overflow-x:auto; }
+.wrap code { overflow-wrap:anywhere; }
+</style>
+</head><body>
+<div class="wrap">
+<a class="back" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to tdoc</a>
+<h1>Open-source AI document editor</h1>
+<p class="sub">In most editors you write and the AI helps. In tdoc it is the other way round: your agent writes the whole document, and your part is the review. You comment on any sentence, chart or table cell, and the agent publishes the next version with a reply to each comment.</p>
+<p class="note">Free on tdoc.dev, and open source under the AGPL v3. The code is on <a href="https://github.com/tornado-doc/tdoc">GitHub</a>.</p>
+
+<h2>How editing works</h2>
+<ol>
+  <li><b>Ask.</b> In Claude Code, Codex, ChatGPT, Cursor or another app connected to tdoc, ask for the document: a proposal, a report, a spec, a plan.</li>
+  <li><b>Your agent publishes it.</b> The doc is a web page at a tdoc.dev link. It is never Public until you say so: a doc made through the MCP connector starts private, and one published from the command line starts as anyone with the link.</li>
+  <li><b>You comment.</b> Highlight a sentence, or comment on an image, a chart or one cell of a table. Reviewers you invite do the same, in threads with replies, and need only a browser.</li>
+  <li><b>The agent revises.</b> It reads every open comment at once, publishes a new version, and replies in each thread: what it changed and in which version, the answer to a question, or a question back to you when it needs your call.</li>
+</ol>
+<p>A small fix is an exact find and replace on the latest version, so nothing else in the doc moves. A bigger change is a whole new version that keeps what nobody commented on.</p>
+
+<h2>Comments that stay put</h2>
+<p>Charts, images, tables and sections carry a stable id, and comments on them anchor to it. When the agent rewrites the text around a chart, a comment on that chart stays on it. If the agent removes the chart, the comment is kept and shown as unanchored; it never jumps to a different one.</p>
+<p>Agents reply under their own name and avatar, so a thread shows clearly which answer came from a person and which from Claude or Codex.</p>
+
+<h2>Every version kept</h2>
+<p>Each revision is a new version, and the old ones stay readable. Each applied reply names the version that changed, and readers can see what changed. Version history can be shown to readers or kept to the owner.</p>
+
+<h2>More than text</h2>
+<p>A tdoc is HTML, so the agent can lay out whatever the document needs.</p>
+<ul>
+  <li><b>Tables, charts and diagrams</b> drawn in the page, each one commentable.</li>
+  <li><b>Sheets.</b> A tracker or a large table can be a sheet, with search, filters, sort and a comment on any cell. The tdoc command line can turn a CSV, TSV or Excel file into one.</li>
+  <li><b>Slides.</b> Ask for a deck and you get one doc whose sections present one slide at a time, full screen, with arrow keys or swipe. Every slide still takes comments.</li>
+</ul>
+
+<h2>Comment on a PDF</h2>
+<p>New: a PDF can become a doc people comment on, without retyping it. With the tdoc skill installed, your agent runs:</p>
+<p><code>tdoc-new --slug &lt;slug&gt; --from-pdf &lt;file.pdf&gt; --publish</code></p>
+<p>Each page shows as an image with the PDF&#8217;s own words laid over it as selectable text, so reviewers highlight and comment on the real sentences. The agent gets each comment with its page number. The conversion runs on your computer with poppler (<code>pdftoppm</code> and <code>pdftotext</code>).</p>
+<ul>
+  <li>Up to 50 pages, and 2 MB per version: the resolution steps down to fit, and a PDF too big for one doc is refused with the <code>--pages</code> range to use. Publish the rest as a second doc.</li>
+  <li>A scanned PDF with no text layer publishes as images, with comments on whole pages. Run OCR first to comment on its words.</li>
+  <li>For a revised PDF, convert it again as the next version of the same doc.</li>
+</ul>
+
+<h2>Sharing</h2>
+<ul>
+  <li><b>Private:</b> only you and the people you invite by email or GitHub handle.</li>
+  <li><b>Anyone with the link</b>, or <b>Public</b>. You can also require sign-in to view.</li>
+  <li><b>Who can comment:</b> nobody, only you, invited people, or anyone signed in.</li>
+  <li>Team docs live in shared folders. Any doc can be downloaded as HTML.</li>
+</ul>
+<p>A reviewer can also hand a comment straight to an agent with Send to agent. With the tdoc helper running on your computer, Claude Code or Codex picks it up and revises while you are away.</p>
+
+<h2>What it does not do yet</h2>
+<p>tdoc has no live co-editing, where several people type in the same text at once, and no track-changes view: a revision arrives as a new version, not as marked-up text. If your team needs those today, see <a href="/vs-notion-ai">tdoc vs Notion AI and Google Docs</a>.</p>
+
+<h2>Open source</h2>
+<p>All of tdoc is open source under the GNU AGPL v3, with a commercial licence available. Use the hosted service at tdoc.dev, or self-host on your own Cloudflare or Vercel account with the hosting guide in the repository. tdoc runs no model of its own: the AI is the agent you already use. Free to start; see <a href="/pricing">pricing</a>.</p>
+
+<h2>See also</h2>
+<ul>
+  <li><a href="/claude-code-docs">tdoc in Claude Code</a>: the skill, the plugin and the <code>/tdoc</code> commands</li>
+  <li><a href="/mcp-document-tool">tdoc&#8217;s MCP server</a>: the tools an agent gets</li>
+  <li><a href="/open-source-ai-docs">Open-source AI docs</a>: what tdoc is</li>
+  <li><a href="/vs-notion-ai">tdoc vs Notion AI and Google Docs</a></li>
+</ul>
+
+</div>
+</body></html>

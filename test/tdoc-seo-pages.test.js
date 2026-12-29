@@ -1,6 +1,7 @@
-// /open-source-ai-docs and /vs-notion-ai are landing docs like /privacy:
-// pages for people searching "open source AI docs" or comparing tdoc with
-// Notion AI. Each must answer 200 with its own doc (not the neutral
+// /open-source-ai-docs, /vs-notion-ai, /ai-document-editor,
+// /claude-code-docs and /mcp-document-tool are landing docs like /privacy:
+// pages for people searching "open source AI docs", "AI document editor",
+// "Claude Code docs" or "MCP document tool", or comparing tdoc with Notion AI. Each must answer 200 with its own doc (not the neutral
 // fallback), carry its own title, description and canonical, ship with the
 // other site pages, and make only claims the rest of the repo backs.
 const fs = require('fs');
@@ -21,7 +22,11 @@ const license = fs.readFileSync(path.join(root, 'LICENSE'), 'utf8');
 const PAGES = [
   { slug: 'tdoc-open-source-ai-docs', route: '/open-source-ai-docs', constName: 'OSS_AI_DOCS_SLUG', h1: 'Open-source AI docs' },
   { slug: 'tdoc-vs-notion-ai', route: '/vs-notion-ai', constName: 'VS_NOTION_AI_SLUG', h1: 'tdoc vs Notion AI and Google Docs' },
+  { slug: 'tdoc-ai-document-editor', route: '/ai-document-editor', constName: 'AI_DOC_EDITOR_SLUG', h1: 'Open-source AI document editor' },
+  { slug: 'tdoc-claude-code-docs', route: '/claude-code-docs', constName: 'CLAUDE_CODE_DOCS_SLUG', h1: 'Docs from Claude Code' },
+  { slug: 'tdoc-mcp-document-tool', route: '/mcp-document-tool', constName: 'MCP_DOC_TOOL_SLUG', h1: 'tdoc&#8217;s MCP server' },
 ];
+const byRoute = (route) => PAGES.find((p) => p.route === route);
 for (const page of PAGES) {
   const dir = path.join(root, 'landing', page.slug);
   page.dir = dir;
@@ -36,7 +41,7 @@ const metaContent = (html, key) => {
 };
 
 (async () => {
-  console.log('Search landing pages (/open-source-ai-docs, /vs-notion-ai)');
+  console.log(`Search landing pages (${PAGES.map((p) => p.route).join(', ')})`);
 
   for (const page of PAGES) {
     await t(`${page.route}: no author JavaScript`, () => {
@@ -99,6 +104,100 @@ const metaContent = (html, key) => {
     assert(PAGES[1].html.includes('href="/open-source-ai-docs"'), '/vs-notion-ai does not link /open-source-ai-docs');
   });
 
+  // The keyword pages (#1132 follow-up) link to each other and to the first
+  // two, and the first two link back, so search and readers can walk them.
+  await t('every search page links to every other one', () => {
+    for (const page of PAGES) {
+      for (const other of PAGES) {
+        if (other === page) continue;
+        assert(page.html.includes(`href="${other.route}"`), `${page.route} does not link ${other.route}`);
+      }
+    }
+  });
+
+  await t('the homepage footer links every search page', () => {
+    const lmeta = JSON.parse(fs.readFileSync(path.join(root, 'landing', 'tornado-doc', 'meta.json'), 'utf8'));
+    const lv = lmeta.versions[lmeta.versions.length - 1].n;
+    const home = fs.readFileSync(path.join(root, 'landing', 'tornado-doc', `v${lv}`, 'index.html'), 'utf8');
+    const footer = (home.match(/<footer>[\s\S]*?<\/footer>/) || [''])[0];
+    for (const page of PAGES) assert(footer.includes(`href="${page.route}"`), `footer has no ${page.route} link`);
+  });
+
+  await t('the search pages use no dashes as punctuation (homepage house style)', () => {
+    for (const page of PAGES) {
+      const text = page.html.replace(/<head>[\s\S]*?<\/head>/, '').replace(/<[^>]+>/g, ' ');
+      const hits = text.match(/[\u2013\u2014]|\s-\s|&mdash;|&ndash;|&#821[12];/g) || [];
+      assert(hits.length === 0, `${page.route}: ${hits.length} dash(es) in visible copy`);
+      const head = page.html.match(/<head>[\s\S]*?<\/head>/)[0];
+      assert(!/[\u2013\u2014]|&mdash;|&ndash;/.test(head), `${page.route}: dash in the head`);
+    }
+  });
+
+  await t('/ai-document-editor: PDF import, limits and what tdoc lacks match the repo', () => {
+    const html = byRoute('/ai-document-editor').html;
+    const tdocNew = fs.readFileSync(path.join(root, 'bin', 'tdoc-new'), 'utf8');
+    assert(html.includes('--from-pdf') && /--from-pdf\)/.test(tdocNew), 'tdoc-new --from-pdf missing from the page or the CLI');
+    assert(html.includes('--pages') && /--pages\)/.test(tdocNew), '--pages');
+    assert(/up to 50 pages/.test(tdocNew) && /Up to 50 pages/.test(html), 'PDF page limit out of step with tdoc-new');
+    assert(/most 2 MB/.test(tdocNew) && /2 MB per version/.test(html), 'PDF size limit out of step with tdoc-new');
+    // Stable ids on every block are behind a dev flag (stableBlockIdsAllowed);
+    // the page may only claim them for charts, images, tables and sections.
+    assert(!/Each block of a doc carries a stable id/.test(html), 'claims stable ids on every block');
+    assert(/--from-csv/.test(tdocNew) && /--from-xlsx/.test(tdocNew) && /CSV, TSV or Excel/.test(html), 'sheet import claim');
+    assert(/data-tdoc-slide/.test(fs.readFileSync(path.join(root, 'SKILL.md'), 'utf8')), 'slides claim: SKILL.md no longer has slides');
+    assert(/no live co-editing/.test(html) && /no track-changes view/.test(html), 'hides what tdoc lacks');
+    // docs/USAGE.md says inline accept/reject suggestions are not offered yet,
+    // and propose_edits is dev mode only: the page must not promise them.
+    assert(!/accept or reject|accept\/reject|propose_edits/i.test(html), 'promises suggestions that are not generally available');
+    assert(/open-source AI document editor/i.test(html), 'missing the target phrase');
+  });
+
+  await t('/claude-code-docs: install commands are the ones /llms.txt gives', () => {
+    const html = byRoute('/claude-code-docs').html.replace(/&amp;/g, '&');
+    for (const cmd of [
+      'claude plugin install tdoc-cloud --marketplace tornado-doc/tdoc',
+      'claude mcp add --transport http tdoc https://tdoc.dev/mcp',
+      '/plugin marketplace add tornado-doc/tdoc',
+      '/plugin install tdoc@tornado-tdoc',
+      'codex plugin marketplace add tornado-doc/tdoc && codex plugin add tdoc@tornado-tdoc',
+      'codex mcp add tdoc --url https://tdoc.dev/mcp',
+      'set up https://tdoc.dev/SKILL.md',
+    ]) {
+      assert(html.includes(cmd), `page lacks ${cmd}`);
+      assert(worker.includes(cmd), `worker no longer documents ${cmd}; update /claude-code-docs`);
+    }
+    const skill = fs.readFileSync(path.join(root, 'SKILL.md'), 'utf8');
+    for (const cmd of ['new', 'publish', 'pull', 'edit', 'list']) {
+      assert(html.includes(`/tdoc ${cmd}`), `page lacks /tdoc ${cmd}`);
+      assert(new RegExp(`### \`/tdoc ${cmd}\\b`).test(skill), `SKILL.md has no /tdoc ${cmd}`);
+    }
+    for (const app of ['Codex', 'Cursor', 'ChatGPT', 'Gemini CLI', 'get_comments', 'reply_to_comment', 'tdoc-daemon']) {
+      assert(html.includes(app), `does not mention ${app}`);
+    }
+  });
+
+  await t('/mcp-document-tool: the tool table is exactly the tools everyone gets', () => {
+    const html = byRoute('/mcp-document-tool').html;
+    const block = worker.slice(worker.indexOf('const MCP_TOOLS = {'));
+    const body = block.slice(0, block.indexOf('\n};\n'));
+    const tools = [...body.matchAll(/^  ([a-z_]+): \{\n([\s\S]*?)^  \},?$/gm)].map((m) => ({ name: m[1], dev: /^\s*devMode: true,/m.test(m[2]) }));
+    assert(tools.length >= 10, `parsed only ${tools.length} MCP tools`);
+    const table = (html.match(/<h2>The tools<\/h2>[\s\S]*?<\/table>/) || [''])[0];
+    const listed = new Set([...table.matchAll(/<tr><td>(.*?)<\/td>/g)].flatMap((m) => [...m[1].matchAll(/<code>([a-z_]+)<\/code>/g)].map((c) => c[1])));
+    for (const tool of tools) {
+      if (tool.dev) assert(!listed.has(tool.name), `${tool.name} is dev mode only; do not list it`);
+      else assert(listed.has(tool.name), `${tool.name} is missing from the tool table`);
+    }
+    for (const name of listed) assert(tools.some((tool) => tool.name === name), `${name} is not an MCP tool`);
+    for (const prompt of ['write_doc', 'revise_from_comments']) {
+      assert(html.includes(prompt) && new RegExp(`^  ${prompt}: \\{`, 'm').test(worker), `prompt ${prompt}`);
+    }
+    assert(html.includes('<code>https://tdoc.dev/mcp</code>') && html.includes('<code>https://tdoc.dev/mcp/server-card</code>'), 'connect URL / server card');
+    // The Vercel target serves no /mcp: self-hosting the server means Cloudflare.
+    assert(!/Vercel/.test(html), '/mcp-document-tool implies the MCP server runs on Vercel');
+    assert(/timeout_seconds: \{ type: 'integer', minimum: 1, maximum: 25 \}/.test(worker) && /up to 25 seconds/.test(html), 'wait_for_comments timeout out of step');
+  });
+
   await t('/open-source-ai-docs names the apps and how they connect', () => {
     const html = PAGES[0].html;
     for (const name of ['Claude Code', 'Codex', 'ChatGPT', 'Cursor', 'MCP', 'https://tdoc.dev/mcp', 'self-host', 'version', 'comment']) {
@@ -122,7 +221,7 @@ const metaContent = (html, key) => {
   // uploaded without an access block becomes "anyone with the link":
   // X-Robots-Tag noindex and left out of the sitemap. These read the REAL
   // meta.json files and the REAL workflow payload, not seeded access.
-  const SITE_DOCS = ['tdoc-open-source-ai-docs', 'tdoc-vs-notion-ai', 'tdoc-privacy', 'tdoc-pricing', 'tdoc-templates', 'tdoc-start'];
+  const SITE_DOCS = [...PAGES.map((p) => p.slug), 'tdoc-privacy', 'tdoc-pricing', 'tdoc-templates', 'tdoc-start'];
   const realMeta = (slug) => JSON.parse(fs.readFileSync(path.join(root, 'landing', slug, 'meta.json'), 'utf8'));
 
   await t('every site page meta.json declares Public access', () => {
@@ -177,7 +276,7 @@ const metaContent = (html, key) => {
       await upload(metaOnly);
       assert(JSON.parse(env.META.map.get('meta:tdoc-privacy')).access.visibility === 'unlisted', 'meta.access widened an existing doc; the access_patch is no longer needed?');
       // ...the workflow payload does.
-      for (const slug of ['tdoc-privacy', 'tdoc-open-source-ai-docs', 'tdoc-vs-notion-ai']) {
+      for (const slug of ['tdoc-privacy', ...PAGES.map((p) => p.slug)]) {
         const p = payloadFor(slug);
         assert(p.access_patch && p.access_patch.visibility === 'public', `${slug}: payload has no access_patch`);
         const r = await upload(p);
@@ -191,7 +290,7 @@ const metaContent = (html, key) => {
         assert(!/name="robots" content="noindex/.test(await res.text()), `${page.route} has a noindex meta`);
       }
       const sitemap = await (await mod.default.fetch(req('/sitemap.xml'), env, {})).text();
-      for (const loc of ['/privacy', '/open-source-ai-docs', '/vs-notion-ai']) {
+      for (const loc of ['/privacy', ...PAGES.map((p) => p.route)]) {
         assert(sitemap.includes(`<loc>https://tdoc.dev${loc}</loc>`), `sitemap misses ${loc}`);
       }
     } finally { globalThis.fetch = realFetch; }

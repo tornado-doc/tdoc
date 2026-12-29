@@ -267,6 +267,7 @@ const AI_TRAINING_CRAWLERS = [
 const AI_TRAINING_SITE_PATHS = [
   '/', '/start', '/templates', '/pricing', '/privacy', '/terms', '/feedback',
   '/open-source-ai-docs', '/vs-notion-ai',
+  '/ai-document-editor', '/claude-code-docs', '/mcp-document-tool',
   '/llms.txt', '/.well-known/llms.txt', '/llms-full.txt', '/SKILL.md', '/sitemap.xml',
 ];
 
@@ -4660,6 +4661,12 @@ const PRIVACY_SLUG = 'tdoc-privacy';
 // compares, for people searching those words. Same landing-doc mechanism.
 const OSS_AI_DOCS_SLUG = 'tdoc-open-source-ai-docs';
 const VS_NOTION_AI_SLUG = 'tdoc-vs-notion-ai';
+// `/ai-document-editor`, `/claude-code-docs` and `/mcp-document-tool` — the
+// editor, the Claude Code setup and the MCP server, for people searching
+// those words. Same landing-doc mechanism.
+const AI_DOC_EDITOR_SLUG = 'tdoc-ai-document-editor';
+const CLAUDE_CODE_DOCS_SLUG = 'tdoc-claude-code-docs';
+const MCP_DOC_TOOL_SLUG = 'tdoc-mcp-document-tool';
 // Where each site page lives, for its canonical URL: /pricing, not
 // /d/tdoc-pricing/v/3.
 const SITE_PATHS = {
@@ -4670,6 +4677,9 @@ const SITE_PATHS = {
   [PRIVACY_SLUG]: '/privacy',
   [OSS_AI_DOCS_SLUG]: '/open-source-ai-docs',
   [VS_NOTION_AI_SLUG]: '/vs-notion-ai',
+  [AI_DOC_EDITOR_SLUG]: '/ai-document-editor',
+  [CLAUDE_CODE_DOCS_SLUG]: '/claude-code-docs',
+  [MCP_DOC_TOOL_SLUG]: '/mcp-document-tool',
 };
 
 // Render one published doc version as a full overlay page. Extracted so `/`
@@ -30160,6 +30170,18 @@ const tdocHandlers = {
 
     if (p === '/vs-notion-ai' && (method === 'GET' || method === 'HEAD')) {
       return landingResponse(env, req, VS_NOTION_AI_SLUG);
+    }
+
+    if (p === '/ai-document-editor' && (method === 'GET' || method === 'HEAD')) {
+      return landingResponse(env, req, AI_DOC_EDITOR_SLUG);
+    }
+
+    if (p === '/claude-code-docs' && (method === 'GET' || method === 'HEAD')) {
+      return landingResponse(env, req, CLAUDE_CODE_DOCS_SLUG);
+    }
+
+    if (p === '/mcp-document-tool' && (method === 'GET' || method === 'HEAD')) {
+      return landingResponse(env, req, MCP_DOC_TOOL_SLUG);
     }
 
     // Web OAuth callback. With a `code` this is the redirect flow: exchange it

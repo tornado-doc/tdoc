@@ -49,7 +49,7 @@ const ONBOARD_SLUGS = new Set(['tornado-doc', 'tdoc-start']);
 // The site pages (the worker's SITE_PATHS) and their share card: a designed
 // 1200x630 PNG in assets/, drawn from tools/home-card/card.html. Same path and
 // alt as worker HOME_CARD_PATH / HOME_CARD_ALT (test/no-drift.test.js).
-const SITE_PAGE_SLUGS = new Set(['tornado-doc', 'tdoc-start', 'tdoc-templates', 'tdoc-pricing', 'tdoc-privacy', 'tdoc-open-source-ai-docs', 'tdoc-vs-notion-ai']);
+const SITE_PAGE_SLUGS = new Set(['tornado-doc', 'tdoc-start', 'tdoc-templates', 'tdoc-pricing', 'tdoc-privacy', 'tdoc-open-source-ai-docs', 'tdoc-vs-notion-ai', 'tdoc-ai-document-editor', 'tdoc-claude-code-docs', 'tdoc-mcp-document-tool']);
 // Local aliases for the site pages: the hosted path -> the doc behind it
 // (worker.js SITE_PATHS). `/` and `/start` have routes of their own.
 const SITE_PAGE_ALIASES = {
@@ -57,6 +57,9 @@ const SITE_PAGE_ALIASES = {
   '/privacy': 'tdoc-privacy',
   '/open-source-ai-docs': 'tdoc-open-source-ai-docs',
   '/vs-notion-ai': 'tdoc-vs-notion-ai',
+  '/ai-document-editor': 'tdoc-ai-document-editor',
+  '/claude-code-docs': 'tdoc-claude-code-docs',
+  '/mcp-document-tool': 'tdoc-mcp-document-tool',
 };
 // The homepage's search title and description: what Google shows for
 // tdoc.dev. The product is tdoc; Tornado is the org behind it and stays only

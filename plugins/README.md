@@ -24,7 +24,9 @@ The older two-step Claude Code form also works:
 `claude plugin marketplace add tornado-doc/tdoc`, then
 `claude plugin install tdoc-cloud@tornado-tdoc`. The same marketplace also
 lists `tdoc@tornado-tdoc`, the local CLI plugin (needs Bash and the `tdoc`
-CLI). Install one of the two, not both: both carry a skill named `tdoc`.
+CLI). You can install both: each carries a skill named `tdoc`, and its text
+says which to use. Sign both in to the same tdoc account (`bin/tdoc-doctor`
+checks this).
 Codex uses the same two names: `tdoc-cloud@tornado-tdoc` is the remote MCP
 plugin, `tdoc@tornado-tdoc` the local CLI plugin.
 

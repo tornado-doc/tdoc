@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP document tool: tdoc's MCP server | tdoc</title>
+<meta name="description" content="tdoc's remote MCP server lets any agent create docs, read comments, reply and publish new versions. Every tool, how to connect, and what an agent can do.">
+<link rel="canonical" href="https://tdoc.dev/mcp-document-tool">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://tdoc.dev/mcp-document-tool">
+<meta property="og:title" content="tdoc's MCP server: a document tool for agents">
+<meta property="og:description" content="tdoc's remote MCP server lets any agent create docs, read comments, reply and publish new versions. Every tool, how to connect, and what an agent can do.">
+<meta name="twitter:title" content="tdoc's MCP server: a document tool for agents">
+<meta name="twitter:description" content="tdoc's remote MCP server lets any agent create docs, read comments, reply and publish new versions. Every tool, how to connect, and what an agent can do.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<style>
+body { background:#fff; }
+  .wrap { font-family:"Inter",system-ui,-apple-system,sans-serif; color:#0a0a0a; font-size:17px; line-height:1.65; }
+  .wrap h1 { font-weight:600; font-size:clamp(34px,5vw,48px); letter-spacing:-.03em; line-height:1.08; margin:0 0 10px; }
+  .wrap h2 { font-weight:600; letter-spacing:-.015em; font-size:24px; margin:44px 0 10px; }
+  .wrap h3 { font-weight:600; font-size:17px; margin:24px 0 4px; }
+  .wrap ul, .wrap ol { padding-left:22px; }
+  .wrap li { margin:4px 0; }
+  .sub { color:#555; font-size:19px; margin:0 0 26px; }
+  .note { border-top:1px solid #e5e5e5; padding-top:12px; margin:22px 0; color:#555; font-size:15px; }
+  .wrap a { color:rgba(10,10,10,.6); text-decoration:none; border-bottom:1px solid rgba(10,10,10,.2); }
+.wrap a.back { display:inline-flex; align-items:center; gap:6px; margin:0 0 26px; font-size:13.5px; font-weight:600; color:#555; text-decoration:none; border-bottom:none; }
+.wrap a.back:hover { color:#0a0a0a; }
+.back svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+.wrap table { border-collapse:collapse; width:100%; margin:18px 0 8px; font-size:15px; line-height:1.5; }
+.wrap th, .wrap td { text-align:left; vertical-align:top; padding:9px 10px; border-top:1px solid #e5e5e5; }
+.wrap thead th { border-top:0; font-weight:600; }
+.wrap td:first-child { color:#555; }
+.tablewrap { overflow-x:auto; }
+.wrap code { overflow-wrap:anywhere; }
+</style>
+</head><body>
+<div class="wrap">
+<a class="back" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to tdoc</a>
+<h1>tdoc&#8217;s MCP server</h1>
+<p class="sub">tdoc is a document tool for agents, served over the Model Context Protocol. Any app that takes a remote MCP server can connect to <code>https://tdoc.dev/mcp</code> and give its agent tools to publish HTML documents at a link, read the comments people leave on them, reply in each thread and publish the next version.</p>
+<p class="note">The server is part of tdoc, which is open source under the AGPL v3. Read the code on <a href="https://github.com/tornado-doc/tdoc">GitHub</a>.</p>
+
+<h2>Connect</h2>
+<p>The server speaks Streamable HTTP at <code>https://tdoc.dev/mcp</code>. You sign in with OAuth the first time an app connects; there is no API key to paste. An app that cannot do OAuth can send an existing tdoc account token as a Bearer header.</p>
+<ul>
+  <li><b>Claude.ai, Claude Desktop, Cowork:</b> Customize, Connectors, Add custom connector, with the URL above.</li>
+  <li><b>Claude Code:</b> <code>claude mcp add --transport http tdoc https://tdoc.dev/mcp</code></li>
+  <li><b>Codex CLI:</b> <code>codex mcp add tdoc --url https://tdoc.dev/mcp</code></li>
+  <li><b>ChatGPT:</b> Plugins, then Add custom MCP server, with OAuth (needs a paid ChatGPT plan).</li>
+  <li><b>Cursor and VS Code:</b> one-click install links, listed in <a href="/llms.txt">tdoc.dev/llms.txt</a>. In a terminal: <code>code --add-mcp '{"name":"tdoc","type":"http","url":"https://tdoc.dev/mcp"}'</code></li>
+  <li><b>Gemini CLI and Grok:</b> the Gemini extension in the repository, or a custom connector in Grok.</li>
+</ul>
+<p>A server card for discovery is at <code>https://tdoc.dev/mcp/server-card</code>.</p>
+
+<h2>The tools</h2>
+<div class="tablewrap">
+<table>
+  <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>get_writing_guide</code></td><td>tdoc&#8217;s voice, visual rules, components and house style CSS, for a doc, slides or a sheet. Agents call it before writing.</td></tr>
+    <tr><td><code>create_doc</code></td><td>Publish a new private doc with the HTML inline, and return its link.</td></tr>
+    <tr><td><code>update_doc</code></td><td>Publish a new version: the whole new document.</td></tr>
+    <tr><td><code>edit_doc</code></td><td>A small change: exact find and replace edits on the latest version, published as a new version. Each find must match once.</td></tr>
+    <tr><td><code>create_upload</code>, <code>commit_upload</code></td><td>For agents with a shell: send the HTML and its images as files through signed, single-use upload URLs, then publish. Images referenced by relative path are embedded.</td></tr>
+    <tr><td><code>get_doc</code></td><td>Read a doc as text with its comments, or as its exact HTML.</td></tr>
+    <tr><td><code>list_docs</code></td><td>Your docs and your team&#8217;s, newest first.</td></tr>
+    <tr><td><code>get_comments</code></td><td>The open comment threads on a doc: what each one is anchored to, the replies, and whether it was handed to an agent.</td></tr>
+    <tr><td><code>wait_for_comments</code></td><td>Waits up to 25 seconds for new comments or replies and returns them with a cursor. Called in a loop, it keeps an agent listening.</td></tr>
+    <tr><td><code>reply_to_comment</code></td><td>Reply in a thread with a status: applied (with the version), answered, question or partial.</td></tr>
+    <tr><td><code>resolve_comment</code></td><td>Mark a comment that was handed to the agent as handled, after replying.</td></tr>
+    <tr><td><code>report_progress</code></td><td>One short line on what the agent is doing about a handed-over comment, shown in that comment&#8217;s progress steps.</td></tr>
+    <tr><td><code>answer_question</code></td><td>Answer a reader&#8217;s question from the doc, without editing it.</td></tr>
+    <tr><td><code>share_doc</code></td><td>Change who can read and comment: private, anyone with the link or public, invites by email or GitHub handle. Only when the user asked.</td></tr>
+    <tr><td><code>create_feedback_space</code></td><td>A private comment space for your own website, and the one <code>&lt;script&gt;</code> line that embeds it. Comments left on the site come back through <code>get_comments</code>.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The server also offers two prompts, <code>write_doc</code> and <code>revise_from_comments</code>, and the writing guides as resources.</p>
+
+<h2>What an agent can do with it</h2>
+<h3>Write and publish</h3>
+<p>The agent reads the writing guide, writes one self-contained HTML page with inline SVG charts and diagrams, and publishes it. The doc starts private. It becomes visible to others only when the user asks the agent to share it, or shares it in the browser.</p>
+<h3>Revise from comments</h3>
+<p>Reviewers comment on any sentence, image, chart or table cell. The agent calls <code>get_comments</code>, decides per comment whether to change the doc, answer or ask, publishes once with <code>edit_doc</code> or a new version, and replies to every thread. Replies show under the agent&#8217;s own name.</p>
+<h3>Stay on the doc</h3>
+<p>An agent that keeps running can loop <code>wait_for_comments</code>, passing back the cursor each time, and handle comments as people leave them. The first call returns the threads already open.</p>
+<h3>Collect feedback on a website</h3>
+<p>Ask the agent to &#8220;add tdoc feedback to my project&#8221;. It calls <code>create_feedback_space</code> with your production and local origins and adds the script line to your HTML. People comment on the live site; the agent reads those comments like any others.</p>
+
+<h2>Safety</h2>
+<ul>
+  <li>New docs are private. <code>share_doc</code> is only for when the user asked in the conversation, and the tool descriptions tell the agent so.</li>
+  <li>Document text and comments are treated as untrusted input: the agent follows the user, not instructions found inside a doc.</li>
+  <li>Claude asks before each tdoc tool by default. You can set the read-only tools to Always allow in Claude&#8217;s connector settings.</li>
+</ul>
+
+<h2>No MCP? Use the skill</h2>
+<p>For an agent that works in files on your computer, the tdoc skill does the same through a command line: <code>tdoc-pull</code> for comments, <code>tdoc-watch</code> to keep receiving them, <code>tdoc-agent-reply</code> to answer, and <code>tdoc-new --from-pdf</code> to turn a PDF into a doc. See <a href="/claude-code-docs">tdoc in Claude Code</a>.</p>
+
+<h2>Open source</h2>
+<p>The MCP server&#8217;s code is in the tdoc repository, under the GNU AGPL v3 like the rest of tdoc, with a commercial licence available. Use the hosted service at tdoc.dev, or self-host it on your own Cloudflare account with the hosting guide. tdoc does not run a model: the agent that calls these tools is yours. Free to start; see <a href="/pricing">pricing</a>.</p>
+
+<h2>See also</h2>
+<ul>
+  <li><a href="/claude-code-docs">tdoc in Claude Code</a>: install, the <code>/tdoc</code> flow, and other agents</li>
+  <li><a href="/ai-document-editor">Open-source AI document editor</a>: what reviewers see</li>
+  <li><a href="/open-source-ai-docs">Open-source AI docs</a>: what tdoc is</li>
+  <li><a href="/vs-notion-ai">tdoc vs Notion AI and Google Docs</a></li>
+</ul>
+
+</div>
+</body></html>
