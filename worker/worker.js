@@ -24185,15 +24185,50 @@ function anchorSetVersion(record, V) {
 // tells an agent the page (anchor_page on GET /api/comments?version=all, so
 // get_comments and tdoc-pull both carry it). A comment on a whole page (or
 // a box drawn on it) is an element anchor whose selector is the section id.
-const PDF_PAGE_RE = /<section\b[^>]*?\sdata-tdoc-pdf-page="(\d{1,4})"[^>]*>/g;
 const PDF_PAGE_MAX_VERSIONS = 6;
+const PDF_PAGE_MAX = 1000;
+const PDF_PAGE_TAG_MAX = 2048;
+const PDF_PAGE_TEXT_MAX = 512 * 1024;
+const PDF_PAGE_MISS_TTL_MS = 60 * 1000;
 const PDF_PAGE_CACHE = new Map();
+// The page sections' opening tags: [{ page, from }] (from: just past the
+// tag), at most PDF_PAGE_MAX. One forward pass with indexOf, never a regex
+// over the document: a '>' found once serves every '<section' before it, so
+// a page of unclosed tags costs what a page of prose does. Tags longer than
+// PDF_PAGE_TAG_MAX are not ours and are skipped.
+function pdfPageMarks(html) {
+  const marks = [];
+  if (typeof html !== 'string' || html.indexOf('data-tdoc-pdf-page="') === -1) return marks;
+  let gt = -1;
+  for (let lt = html.indexOf('<section', 0); lt !== -1 && marks.length < PDF_PAGE_MAX; lt = html.indexOf('<section', lt + 8)) {
+    const next = html.charCodeAt(lt + 8);
+    // <section followed by whitespace, '>' or '/': not <sectionx.
+    if (!(next === 62 || next === 47 || next === 32 || next === 9 || next === 10 || next === 13 || next === 12)) continue;
+    if (gt < lt) gt = html.indexOf('>', lt);
+    if (gt === -1) break;
+    if (gt - lt > PDF_PAGE_TAG_MAX) continue;
+    const m = /\sdata-tdoc-pdf-page="(\d{1,4})"/.exec(html.slice(lt, gt));
+    if (m) marks.push({ page: Number(m[1]), from: gt + 1 });
+  }
+  return marks;
+}
 function pdfPageCount(html) {
-  if (typeof html !== 'string' || html.indexOf('data-tdoc-pdf-page="') === -1) return 0;
-  let n = 0;
-  PDF_PAGE_RE.lastIndex = 0;
-  while (PDF_PAGE_RE.exec(html)) n++;
-  return n;
+  return pdfPageMarks(html).length;
+}
+// Text with its tags as spaces, in one linear pass (no /<[^>]*>/ over
+// author HTML: unclosed '<' make that quadratic). An unclosed tag ends it.
+function pdfStripTags(s) {
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const lt = s.indexOf('<', i);
+    if (lt === -1) { out += s.slice(i); break; }
+    out += s.slice(i, lt) + ' ';
+    const gt = s.indexOf('>', lt);
+    if (gt === -1) break;
+    i = gt + 1;
+  }
+  return out;
 }
 function pdfDecodeText(s) {
   return s.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|amp|lt|gt|quot|apos|nbsp);/gi, (m, e) => {
@@ -24209,18 +24244,24 @@ function pdfDecodeText(s) {
 // quote (whitespace runs to one space; every tag a line break), with where
 // each page starts in it. null for a doc with no PDF pages.
 function pdfPageIndex(html) {
-  if (!pdfPageCount(html)) return null;
-  const marks = [];
-  PDF_PAGE_RE.lastIndex = 0;
-  for (let m; (m = PDF_PAGE_RE.exec(html));) marks.push({ page: Number(m[1]), from: m.index + m[0].length });
+  const marks = pdfPageMarks(html);
+  if (!marks.length) return null;
   let text = '';
   const starts = [];
+  let close = -2;
   for (let i = 0; i < marks.length; i++) {
-    const end = i + 1 < marks.length ? marks[i + 1].from : html.length;
-    const words = pdfDecodeText(html.slice(marks[i].from, end).replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+    // A page's words end at its </section> (the last page's too, so a
+    // trailing script or style is not read as text), or at the next page.
+    // A close found past this page serves the pages before it (linear).
+    const limit = i + 1 < marks.length ? marks[i + 1].from : html.length;
+    if (close !== -1 && close < marks[i].from) close = html.indexOf('</section>', marks[i].from);
+    const end = close !== -1 && close < limit ? close : limit;
+    const words = pdfDecodeText(pdfStripTags(html.slice(marks[i].from, end))).replace(/\s+/g, ' ').trim();
     if (text && words) text += ' ';
     starts.push({ page: marks[i].page, at: text.length });
     text += words;
+    // Not a doc tdoc-new made: no index rather than a big one held.
+    if (text.length > PDF_PAGE_TEXT_MAX) return null;
   }
   return { text, starts };
 }
@@ -24261,12 +24302,16 @@ function commonSuffixLength(a, b) { let i = 0; while (i < a.length && i < b.leng
 function commonPrefixLength(a, b) { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; }
 async function pdfPageIndexFor(env, slug, version) {
   const key = `${slug}/v${version}`;
-  if (PDF_PAGE_CACHE.has(key)) return PDF_PAGE_CACHE.get(key);
+  const hit = PDF_PAGE_CACHE.get(key);
+  if (hit && (hit.index || Date.now() - hit.at < PDF_PAGE_MISS_TTL_MS)) return hit.index;
   const obj = await env.DOCS.get(`docs/${slug}/v${version}/index.html`);
   const index = obj ? pdfPageIndex(await obj.text()) : null;
-  // Versions never change once written: a small cache per isolate.
+  // Versions never change once written: a small cache per isolate (each
+  // entry at most PDF_PAGE_TEXT_MAX of text); a miss is retried after a
+  // minute (a version not written yet, or a store hiccup).
+  PDF_PAGE_CACHE.delete(key);
   if (PDF_PAGE_CACHE.size >= 32) PDF_PAGE_CACHE.delete(PDF_PAGE_CACHE.keys().next().value);
-  PDF_PAGE_CACHE.set(key, index);
+  PDF_PAGE_CACHE.set(key, { index, at: Date.now() });
   return index;
 }
 // anchor_page on each comment of a PDF doc whose anchor is on a page, read

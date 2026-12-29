@@ -144,14 +144,14 @@ export function pageSection(n, page, imageUri) {
 }
 
 export const PDF_CSS = `
-html,body{margin:0;background:#e9e9ec}
+html,body{margin:0;background:#f0f0ee}
 .tdoc-pdf{max-width:900px;margin:0 auto;padding:24px 16px 48px}
 .tdoc-pdf-page{position:relative;container-type:inline-size;margin:0 0 28px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18)}
-.tdoc-pdf-page::after{content:attr(data-tdoc-pdf-page);position:absolute;right:0;bottom:-21px;font:12px/1 system-ui,sans-serif;color:#77777c;user-select:none}
+.tdoc-pdf-page::after{content:attr(data-tdoc-pdf-page);position:absolute;right:0;bottom:-21px;font:12px/1 system-ui,sans-serif;color:#6b6a66;user-select:none}
 .tdoc-pdf .tdoc-pdf-page>img{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;margin:0!important;padding:0;border:0;border-radius:0;box-shadow:none}
 .tdoc-pdf-text{position:absolute;inset:0;overflow:hidden;line-height:1}
 .tdoc-pdf-text>span{position:absolute;color:transparent;white-space:pre;font-family:Helvetica,Arial,sans-serif;text-align:justify;text-align-last:justify;cursor:text}
-.tdoc-pdf-text>span::selection{background:rgba(0,98,255,.28);color:transparent}
+.tdoc-pdf-text>span::selection{background:rgba(22,82,240,.28);color:transparent}
 `.trim();
 
 export function documentHtml(title, sections) {
@@ -177,7 +177,7 @@ ${sections.join('\n')}
 function renderPages(file, range, step, dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  run('pdftoppm', ['-r', String(step.dpi), '-jpeg', '-jpegopt', `quality=${step.quality},optimize=y`, '-f', String(range.first), '-l', String(range.last), file, path.join(dir, 'p')]);
+  run('pdftoppm', ['-r', String(step.dpi), '-jpeg', '-jpegopt', `quality=${step.quality},optimize=y`, '-f', String(range.first), '-l', String(range.last), path.resolve(file), path.join(dir, 'p')]);
   // pdftoppm pads the page number to the width of the last one: p-1, p-01, p-001.
   const out = new Map();
   for (const name of fs.readdirSync(dir)) {
@@ -195,7 +195,7 @@ export function convertPdf(file, { title = '', pages: pageSpec = '', maxBytes = 
   try { fs.readSync(fd, head, 0, 5, 0); } finally { fs.closeSync(fd); }
   if (head.toString('latin1') !== '%PDF-') throw new PdfImportError(`${path.basename(file)} is not a PDF.`);
 
-  const layout = parseBboxLayout(run('pdftotext', ['-bbox-layout', '-enc', 'UTF-8', file, '-']).toString('utf8'));
+  const layout = parseBboxLayout(run('pdftotext', ['-bbox-layout', '-enc', 'UTF-8', path.resolve(file), '-']).toString('utf8'));
   if (!layout.length) throw new PdfImportError(`${path.basename(file)} has no pages poppler can read.`);
   const range = parsePageRange(pageSpec, layout.length);
   const count = range.last - range.first + 1;

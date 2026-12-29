@@ -19,6 +19,7 @@ const { spawnSync, execFileSync } = require('child_process');
 const { root } = require('./helpers/temp-dirs');
 const { makePdf } = require('./helpers/make-pdf');
 const { loadWorker, makeEnv, issue, req } = require('./helpers/worker-harness');
+const { guard } = require('./helpers/perf-budget');
 
 const ROOT = path.join(__dirname, '..');
 const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => {
@@ -163,7 +164,8 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => {
     { width: 612, height: 792, lines: [] },
     { width: 612, height: 792, lines: [line(3, 60, 'Appendix'), line(3, 90, 'Revenue grew again in the fourth quarter.'), line(3, 110, 'Margins & cash <held>.')] },
   ];
-  const pdfHtml = pdf.documentHtml('Report', PAGES.map((p, i) => pdf.pageSection(i + 1, p, IMG)));
+  // A trailing script/style after the last page is not page text.
+  const pdfHtml = pdf.documentHtml('Report', PAGES.map((p, i) => pdf.pageSection(i + 1, p, IMG))).replace('</main>', '</main><style>.x{content:"Revenue grew"}</style><p>Trailing words</p>');
 
   await upload('pdf-report', 1, pdfHtml);
   await upload('plain-doc', 1, '<!doctype html><html><body><h1>Plain</h1><p>Revenue grew 12% in the third quarter.</p></body></html>');
@@ -174,6 +176,7 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => {
     across: await post('pdf-report', 'Spans', { kind: 'text', text: 'third quarter. Appendix', context_before: '12% in the ', context_after: ' Revenue' }),
     image: await post('pdf-report', 'Blank page?', { kind: 'element', selector: '#pdf-page-2', label: 'section', tag: 'section' }),
     gone: await post('pdf-report', 'Lost', { kind: 'text', text: 'not in the document', context_before: '', context_after: '' }),
+    trailing: await post('pdf-report', 'After the pages', { kind: 'text', text: 'Trailing words', context_before: '', context_after: '' }),
     whole: await post('pdf-report', 'Overall fine', { kind: 'document' }),
   };
   const plainId = await post('plain-doc', 'Plain comment', { kind: 'text', text: 'Revenue grew', context_before: 'Plain ', context_after: ' 12%' });
@@ -188,7 +191,7 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => {
     const r = await call('/api/comments?slug=pdf-report&version=all', { token: julie.token });
     assert.equal(r.status, 200, r.text);
     const page = Object.fromEntries(Object.entries(ids).map(([k, id]) => [k, r.body.find((c) => c.id === id).anchor_page]));
-    assert.deepEqual(page, { unique: 3, first: 1, later: 3, across: 1, image: 2, gone: undefined, whole: undefined });
+    assert.deepEqual(page, { unique: 3, first: 1, later: 3, across: 1, image: 2, gone: undefined, trailing: undefined, whole: undefined });
     const plain = (await call('/api/comments?slug=plain-doc&version=all', { token: julie.token })).body;
     assert.equal(plain.find((c) => c.id === plainId).anchor_page, undefined);
   });
@@ -218,6 +221,34 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => {
     await upload('pdf-report', 2, '<!doctype html><html><body><h1>Rewritten</h1><p>Prose now.</p></body></html>');
     const r = await call('/api/comments?slug=pdf-report&version=all', { token: julie.token });
     assert.ok(r.body.every((c) => c.anchor_page === undefined));
+  });
+
+  await t('crafted markup stays linear: 500 KB of unclosed <section tags, and of page sections full of unclosed tags, publish and read fast', async () => {
+    // A regex over the tags (<section\b[^>]*?...) took 6.5 s on 200 KB of
+    // unclosed tags; every publish runs this scan (the preview stamp).
+    const unclosed = `<!doctype html><html><body><p>data-tdoc-pdf-page="1"</p>${'<section data-x '.repeat(32000)}</body></html>`;
+    const pages = `<!doctype html><html><body>${'<section data-tdoc-pdf-page="7"><span>w <'.repeat(12000)}</body></html>`;
+    assert.ok(unclosed.length > 500000 && pages.length > 450000);
+    let t0 = Date.now();
+    await upload('hostile-unclosed', 1, unclosed);
+    const unclosedMs = Date.now() - t0;
+    t0 = Date.now();
+    await upload('hostile-pages', 1, pages);
+    const pagesMs = Date.now() - t0;
+    const stamp = JSON.parse(await env.META.get('meta:hostile-pages')).preview.pdf_pages;
+    assert.equal(stamp, 1000, 'pages are capped at 1000');
+    assert.equal('pdf_pages' in JSON.parse(await env.META.get('meta:hostile-unclosed')).preview, false);
+    await post('hostile-pages', 'Hostile', { kind: 'text', text: 'w', context_before: '', context_after: '' });
+    t0 = Date.now();
+    const r = await call('/api/comments?slug=hostile-pages&version=all', { token: julie.token });
+    const readMs = Date.now() - t0;
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.body[0].anchor_page, 7);
+    // Whole routes (upload does far more than this scan); a quadratic scan
+    // would take tens of seconds here.
+    guard('pdf pages: publish 500 KB of unclosed <section tags', unclosedMs, 1500);
+    guard('pdf pages: publish 470 KB of page sections with unclosed tags', pagesMs, 1500);
+    guard('pdf pages: version=all read of that doc', readMs, 600);
   });
 
   if (failed) { console.log(`\n${failed} failed`); process.exit(1); }
