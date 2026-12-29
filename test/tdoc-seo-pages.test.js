@@ -192,7 +192,7 @@ const metaContent = (html, key) => {
     for (const prompt of ['write_doc', 'revise_from_comments']) {
       assert(html.includes(prompt) && new RegExp(`^  ${prompt}: \\{`, 'm').test(worker), `prompt ${prompt}`);
     }
-    assert(html.includes('https://tdoc.dev/mcp') && html.includes('https://tdoc.dev/mcp/server-card'), 'connect URL / server card');
+    assert(html.includes('<code>https://tdoc.dev/mcp</code>') && html.includes('<code>https://tdoc.dev/mcp/server-card</code>'), 'connect URL / server card');
     // The Vercel target serves no /mcp: self-hosting the server means Cloudflare.
     assert(!/Vercel/.test(html), '/mcp-document-tool implies the MCP server runs on Vercel');
     assert(/timeout_seconds: \{ type: 'integer', minimum: 1, maximum: 25 \}/.test(worker) && /up to 25 seconds/.test(html), 'wait_for_comments timeout out of step');
