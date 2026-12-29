@@ -115,13 +115,43 @@ t('names tdoc and tornado-doc', () => {
   assert(/tdoc/.test(html), 'does not mention tdoc');
   assert(html.includes('tornado-doc'), 'does not mention tornado-doc');
   assert(!html.includes('Tornado Dog'), 'old Tornado Dog name still present');
-  assert(meta.title === 'Tornado: AI Native Docs', `meta title was ${meta.title}`);
+  // The product is tdoc. "Tornado" is the org, kept only as JSON-LD
+  // alternateName; a title that says Tornado is a title nobody searches.
+  const homeTitle = (worker.match(/const HOME_SEO_TITLE = '([^']+)';/) || [])[1];
+  assert(homeTitle && /^tdoc\b/.test(homeTitle) && /open-source AI docs/i.test(homeTitle), `HOME_SEO_TITLE was ${homeTitle}`);
+  assert(meta.title === homeTitle, `meta title was ${meta.title}, not HOME_SEO_TITLE`);
+  assert(!/Tornado: AI Native Docs/.test(html), 'old Tornado title still in the page head');
   assert(meta.slug === 'tornado-doc', `meta slug was ${meta.slug}`);
   // Hero mark is Julie's square stroke, not the old filled tornado path.
   assert(/class="brand-mark"[^>]*viewBox="0 0 436 436"/.test(html), 'brand-mark is not the square stroke');
   assert(!/viewBox="201\.2 205\.2 597\.6 597\.6"/.test(html), 'old filled tornado mark still in landing');
   assert(/<svg class="brand-mark"[^>]*aria-hidden="true"/.test(html),
     'the decorative logo beside the wordmark must not offer visual expansion');
+});
+
+t('head says what people search for: open-source AI docs, tdoc, the agents', () => {
+  const homeTitle = (worker.match(/const HOME_SEO_TITLE = '([^']+)';/) || [])[1];
+  const homeDesc = (worker.match(/const HOME_SEO_DESCRIPTION = '([^']+)';/) || [])[1];
+  assert(/<title>([^<]*)<\/title>/.exec(html)[1] === homeTitle, 'page <title> is not HOME_SEO_TITLE');
+  assert(metaContent('og:title') === homeTitle && metaContent('twitter:title') === homeTitle, 'og/twitter title differ from HOME_SEO_TITLE');
+  assert(metaContent('description') === homeDesc, 'meta description is not HOME_SEO_DESCRIPTION');
+  assert(/^Open-source AI docs/.test(homeDesc), `description does not lead with the keyword: ${homeDesc}`);
+  for (const app of ['Claude Code', 'Codex', 'ChatGPT', 'Cursor']) assert(homeDesc.includes(app), `description does not name ${app}`);
+});
+
+t('a visible line calls tdoc an open-source AI document editor and links to GitHub', () => {
+  const m = html.match(/<div class="ns-host">\s*<span>([^]*?)<\/span>/);
+  assert(m, 'self-host line missing');
+  assert(/open-source AI document editor/.test(m[1]), 'self-host line does not say open-source AI document editor');
+  assert(m[1].includes('href="https://github.com/tornado-doc/tdoc"'), 'self-host line does not link GitHub');
+  assert(m[1].includes('href="/open-source-ai-docs"'), 'self-host line does not link /open-source-ai-docs');
+});
+
+t('links to the search landing pages', () => {
+  assert(/<footer>[\s\S]*href="\/open-source-ai-docs"[\s\S]*<\/footer>/.test(html), 'footer has no /open-source-ai-docs link');
+  assert(/<footer>[\s\S]*href="\/vs-notion-ai"[\s\S]*<\/footer>/.test(html), 'footer has no /vs-notion-ai link');
+  const compare = html.slice(html.indexOf('<p class="eyebrow">Compare</p>'), html.indexOf('<div class="tablewrap">'));
+  assert(compare.includes('href="/vs-notion-ai"'), 'compare section does not link the full comparison');
 });
 
 t('the closing CTA is the same prompt card, not a button', () => {
