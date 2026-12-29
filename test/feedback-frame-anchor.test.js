@@ -76,6 +76,13 @@ const O = { Origin: 'https://tdoc.dev' };
     assert.ok(JSON.stringify(doc).length < 1200, `in_document is ${JSON.stringify(doc).length} bytes`);
   });
 
+  await t('a box on a PDF page of a tdoc doc reads as its page and region', async () => {
+    await post('This chart', { kind: 'product', url: 'https://tdoc.dev/d/report', selector: 'iframe.tdoc-doc-frame', tag: 'iframe', text: '', frame: { selector: '#pdf-page-3', tag: 'section', text: '', region: { rel: { x: 48, y: 156, width: 200, height: 130 }, frac: { x: 0.12, y: 0.3, width: 0.36, height: 0.25 } } } });
+    const { text } = await listing();
+    const line = text.split('\n').find((l) => l.includes('This chart'));
+    assert.match(line, /in the document \(author content\): #pdf-page-3, PDF page 3, region x 12–48%, y 30–55% of the page\]/);
+  });
+
   await t('anchor.frame is ignored on a page that is not tdoc', async () => {
     await post('Elsewhere', { kind: 'product', url: 'https://evil.example/d/plan', selector: '#x', tag: 'p', text: 'x', frame: { selector: '#p9', tag: 'p', text: 'plain' } });
     const { text } = await listing();

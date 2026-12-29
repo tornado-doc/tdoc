@@ -153,9 +153,12 @@ poppler (`pdftoppm`, `pdftotext`: `brew install poppler` or
 holds 2 MB with the page images inlined, so the resolution steps down to fit
 and a PDF that cannot fit is refused with the `--pages` range to use (about
 10 dense pages at full sharpness, about 40 at the lowest); publish a long
-PDF as several docs. A scanned PDF with no text layer publishes as images
-only (comments on a whole page); OCR it first (`ocrmypdf`) to comment on its
-words. Answer a PDF comment by replying; a new version means converting the
+PDF as several docs. Readers can also drag a box on a page (a chart, a
+figure, a scan) to comment on that region: `get_comments` shows
+`[PDF page N, region x A–B%, y C–D% of the page]` and returns `pdf_region`
+(fractions of the page image, origin top-left). A scanned PDF with no text
+layer publishes as images only (comments on a whole page or a box on it);
+OCR it first (`ocrmypdf`) to comment on its words. Answer a PDF comment by replying; a new version means converting the
 revised PDF again with `--version next`.
 
 ### Existing documents and comment handoff

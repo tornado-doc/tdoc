@@ -3,7 +3,8 @@
 // words is an ordinary quote comment, saved with the words selected,
 // marked on the page after a reload, and read back with its page number.
 // A drag across two lines quotes both, with a space between them; the
-// page's hover pill comments on the whole page. Desktop
+// page's hover pill comments on the whole page; a box drawn on a page off
+// its words is an area comment on that page, drawn again when opened. Desktop
 // and phone widths. Real worker routes behind a local server, the built
 // runtimes, chromium. The PDF comes from poppler when it is installed;
 // without it the same markup is built from fixed word boxes.
@@ -214,7 +215,135 @@ async function pdfDocHtml() {
       await ctx.close();
     });
 
+    // A box on a page, off its words: the existing area comment, measured on
+    // the page section (#pdf-page-N), so its fractions are of the page image.
+    // Page 1's lower half has no words (the figure of a real PDF).
+    const pageBox = async (page, frame, n, fx0, fy0, fx1, fy1) => {
+      const frameBox = await page.locator('iframe.tdoc-doc-frame').boundingBox();
+      const r = await frame.evaluate((n) => {
+        const el = document.querySelector(`#pdf-page-${n}`);
+        el.scrollIntoView({ block: 'center' });
+        const b = el.getBoundingClientRect();
+        return { left: b.left, top: b.top, width: b.width, height: b.height };
+      }, n);
+      return {
+        x0: frameBox.x + r.left + r.width * fx0, y0: frameBox.y + r.top + r.height * fy0,
+        x1: frameBox.x + r.left + r.width * fx1, y1: frameBox.y + r.top + r.height * fy1,
+      };
+    };
+    const near = (a, b) => Math.abs(a - b) < 0.02;
+    await t(`${tag}: a box drawn on page 1 off its words is an area comment saved with page 1 and the box as fractions of the page, drawn again when opened`, async () => {
+      const slug = `pdf-${++n}`;
+      await upload(slug);
+      const { ctx, page } = await open();
+      const frame = await openDoc(page, slug);
+      const box = await pageBox(page, frame, 1, 0.2, 0.5, 0.6, 0.8);
+      if (phone) {
+        // Touch: hold, then drag (selection/pick-gesture.js PICK_HOLD_MS).
+        const frameBox = await page.locator('iframe.tdoc-doc-frame').boundingBox();
+        const at = (x, y) => ({ x: x - frameBox.x, y: y - frameBox.y });
+        const a = at(box.x0, box.y0), b = at(box.x1, box.y1);
+        await frame.evaluate(async ({ a, b }) => {
+          const fire = (type, p) => {
+            const target = document.elementFromPoint(p.x, p.y) || document.body;
+            target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: p.x, clientY: p.y }));
+          };
+          fire('pointerdown', a);
+          await new Promise((r) => setTimeout(r, 600));
+          for (let i = 1; i <= 8; i++) fire('pointermove', { x: a.x + (b.x - a.x) * i / 8, y: a.y + (b.y - a.y) * i / 8 });
+          fire('pointerup', b);
+        }, { a, b });
+      } else {
+        await page.mouse.move(box.x0, box.y0);
+        await page.mouse.down();
+        await page.mouse.move(box.x1, box.y1, { steps: 10 });
+        await page.mouse.up();
+      }
+      // No words were selected along the way: it is a box, not a quote.
+      assert.equal(await frame.evaluate(() => String(getSelection())), '');
+      const composer = await comment(page);
+      // The composer names the page, and the box stays drawn while it is open.
+      assert.match(await page.locator('.tdoc-popup').first().innerText(), /Area \d+×\d+ · page 1/);
+      assert.equal(await frame.evaluate(() => { const m = document.querySelector('.tdoc-region-pending'); return !!m && m.style.display !== 'none'; }), true, 'the box is not drawn while composing');
+      await shot(page, 'box-composer');
+      await composer.fill(`This figure ${tag}`);
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
+      const saved = await savedComment(slug, `This figure ${tag}`);
+      assert.equal(saved.anchor.kind, 'element', JSON.stringify(saved.anchor));
+      assert.equal(saved.anchor.selector, '#pdf-page-1');
+      assert.match(saved.anchor.label, /^Area \d+×\d+ · page 1$/);
+      // Posted: the composing box is gone.
+      await frame.waitForFunction(() => { const m = document.querySelector('.tdoc-region-pending'); return !m || m.style.display === 'none'; }, null, { timeout: 5000 });
+      const f = saved.anchor.region && saved.anchor.region.frac;
+      assert.ok(f && near(f.x, 0.2) && near(f.y, 0.5) && near(f.width, 0.4) && near(f.height, 0.3), JSON.stringify(saved.anchor.region));
+      assert.equal(saved.anchor_page, 1);
+      // Opened again from a link: the box is drawn where it was, on the page.
+      await page.goto(`${base}/d/${slug}?comment=${saved.id}`);
+      const again = page.frames().find((fr) => /\/frame/.test(fr.url())) || page.frames()[1];
+      const mark = await (async () => {
+        const until = Date.now() + 10000;
+        for (;;) {
+          const fr = page.frames().find((x) => /\/frame/.test(x.url()));
+          const m = fr && await fr.evaluate(() => {
+            const el = document.querySelector('.tdoc-region-mark');
+            const pg = document.querySelector('#pdf-page-1');
+            if (!el || el.style.display === 'none' || !pg) return null;
+            const a = el.getBoundingClientRect(), p = pg.getBoundingClientRect();
+            return { x: (a.left - p.left) / p.width, y: (a.top - p.top) / p.height, width: a.width / p.width, height: a.height / p.height };
+          }).catch(() => null);
+          if (m) return m;
+          if (Date.now() > until) throw new Error('the box was not drawn when the comment opened');
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      })();
+      void again;
+      assert.ok(near(mark.x, 0.2) && near(mark.y, 0.5) && near(mark.width, 0.4) && near(mark.height, 0.3), JSON.stringify(mark));
+      await shot(page, 'box-open');
+      assert.deepEqual(page.errors, []);
+      await ctx.close();
+    });
+
     if (!phone) {
+      await t(`${tag}: a box across a page's words names the page first; a touch press cancelled mid-box does not block the next text selection`, async () => {
+        const slug = `pdf-${++n}`;
+        await upload(slug);
+        const { ctx, page } = await open();
+        const frame = await openDoc(page, slug);
+        // From the left margin across the title: a box (it starts off the words).
+        const box = await pageBox(page, frame, 1, 0.04, 0.06, 0.9, 0.11);
+        await page.mouse.move(box.x0, box.y0);
+        await page.mouse.down();
+        await page.mouse.move(box.x1, box.y1, { steps: 10 });
+        await page.mouse.up();
+        await comment(page);
+        assert.match(await page.locator('.tdoc-popup').first().innerText(), /Area \d+×\d+ · page 1 · “Quarterly report/);
+        await page.keyboard.press('Escape');
+        await page.locator('.tdoc-popup textarea').first().waitFor({ state: 'detached', timeout: 5000 });
+        // A touch held into a box, then cancelled by the browser (it took the
+        // gesture): the press must not outlive it.
+        const frameBox = await page.locator('iframe.tdoc-doc-frame').boundingBox();
+        const blank = await pageBox(page, frame, 1, 0.3, 0.6, 0.5, 0.7);
+        await frame.evaluate(async (p) => {
+          const target = document.elementFromPoint(p.x, p.y);
+          const opts = { bubbles: true, cancelable: true, composed: true, pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: p.x, clientY: p.y };
+          target.dispatchEvent(new PointerEvent('pointerdown', opts));
+          await new Promise((r) => setTimeout(r, 600));
+          target.dispatchEvent(new PointerEvent('pointermove', { ...opts, clientX: p.x + 40, clientY: p.y + 30 }));
+          target.dispatchEvent(new PointerEvent('pointercancel', opts));
+        }, { x: blank.x0 - frameBox.x, y: blank.y0 - frameBox.y });
+        // Words selected with the mouse now: a quote, as always.
+        await drag(page, frame, await wordsBox(page, frame, PAGES[0][1], 'grew', 'third'));
+        const composer = await comment(page);
+        assert.ok(/grew 12% in the third/.test(await frame.evaluate(() => String(getSelection()))), 'the text was not selected after a cancelled touch box');
+        await composer.fill('After a cancel');
+        await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
+        const saved = await savedComment(slug, 'After a cancel');
+        assert.equal(saved.anchor.kind, 'text', JSON.stringify(saved.anchor));
+        assert.equal(saved.anchor_page, 1);
+        assert.deepEqual(page.errors, []);
+        await ctx.close();
+      });
+
       await t(`${tag}: a drag across two lines quotes both with a space between, on page 1`, async () => {
         const slug = `pdf-${++n}`;
         await upload(slug);

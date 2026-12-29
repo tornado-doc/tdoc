@@ -5,7 +5,8 @@
 // (server/frame-probe.js tdoc:fb*): the hover outline hugs the paragraph, a
 // click comments on it, a drag over words quotes them, the pins follow the
 // frame's scroll. Desktop and phone; and a phone tap that picks never also
-// opens the doc's own composer under it (flag or not).
+// opens the doc's own composer under it (flag or not). A box on a PDF
+// page is measured on the page, as on the doc page.
 // Run with: node test/feedback-doc-frame-ui.test.js
 
 const fs = require('fs');
@@ -37,7 +38,13 @@ const SLUG = 'frame-pick';
 const BODY = '<!doctype html><title>Frame pick</title><h1>Quarterly plan</h1>'
   + '<p id="p1">First paragraph with some words to select.</p>'
   + '<p id="p2">Second paragraph about the launch budget.</p>'
-  + Array.from({ length: 40 }, (_, i) => `<p>Filler paragraph ${i + 1}.</p>`).join('');
+  + Array.from({ length: 40 }, (_, i) => `<p>Filler paragraph ${i + 1}.</p>`).join('')
+  // A PDF page as tdoc-new --from-pdf writes it (bin/lib/pdf-to-html.mjs):
+  // the page image, its words over it as a transparent layer.
+  + '<section id="pdf-page-1" class="tdoc-pdf-page" data-tdoc-pdf-page="1" style="position:relative;width:400px;height:520px;margin:40px 0;container-type:inline-size">'
+  + '<img alt="Page 1" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22400%22 height=%22520%22%3E%3Crect width=%22400%22 height=%22520%22 fill=%22%23eee%22/%3E%3C/svg%3E" style="position:absolute;inset:0;width:100%;height:100%">'
+  + '<div class="tdoc-pdf-text" style="position:absolute;inset:0;overflow:hidden"><span style="position:absolute;left:10%;top:5%;color:transparent;white-space:pre">Revenue by quarter</span><br></div>'
+  + '</section>';
 
 (async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tdoc-fb-frame-'));
@@ -193,6 +200,32 @@ const BODY = '<!doctype html><title>Frame pick</title><h1>Quarterly plan</h1>'
           const tops = [...document.getElementById('tdoc-feedback-root').shadowRoot.querySelectorAll('.tdoc-pin')].map((el) => el.getBoundingClientRect().top).sort((a, b) => a - b);
           return tops.length && Math.abs(tops[0] - (top - 60)) < 6;
         }, pinsBefore[0], { timeout: 4000 });
+        assert(!errors.length, `page errors: ${errors.join(' | ')}`);
+      } finally { await ctx.close(); }
+    });
+
+    await test('desktop: a box on a PDF page is measured on the page (#pdf-page-1), not its text layer', async () => {
+      const { ctx, p, frame, errors, startPicking } = await open({ area: true });
+      try {
+        await frame.evaluate(() => document.querySelector('#pdf-page-1').scrollIntoView({ block: 'center' }));
+        await p.waitForTimeout(200);
+        const pg = await frame.locator('#pdf-page-1').boundingBox();
+        await startPicking();
+        const x0 = pg.x + pg.width * 0.25, y0 = pg.y + pg.height * 0.5;
+        await p.mouse.move(x0, y0);
+        await p.waitForTimeout(50);
+        await p.mouse.down();
+        for (let i = 1; i <= 10; i++) await p.mouse.move(x0 + i * 20, y0 + i * 13);
+        await p.mouse.up();
+        const composer = p.locator('#tdoc-feedback-root .tdoc-popup');
+        await composer.waitFor();
+        await composer.locator('textarea').fill('This chart');
+        await composer.locator('button.submit').click();
+        await composer.waitFor({ state: 'detached' });
+        const saved = stored().find((c) => c.text === 'This chart');
+        const fr = saved && saved.anchor.frame;
+        assert(fr && fr.selector === '#pdf-page-1' && fr.region && Math.abs(fr.region.frac.x - 0.25) < 0.02 && Math.abs(fr.region.frac.y - 0.5) < 0.02 && Math.abs(fr.region.frac.width - 0.5) < 0.02,
+          `pdf area anchor ${JSON.stringify(saved && saved.anchor.frame)}`);
         assert(!errors.length, `page errors: ${errors.join(' | ')}`);
       } finally { await ctx.close(); }
     });
