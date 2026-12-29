@@ -195,7 +195,7 @@ const OFFLINE = [
   'browser-bundles-parse.test.js', // syntax-check what we inject into pages
   'tdoc-start.test.js',
   'tdoc-privacy.test.js', // public /privacy page is served from its landing doc
-  'tdoc-seo-pages.test.js', // /open-source-ai-docs and /vs-notion-ai: landing docs for search
+  'tdoc-seo-pages.test.js', // /open-source-ai-docs, /vs-notion-ai, /ai-document-editor, /claude-code-docs, /mcp-document-tool: landing docs for search
   'tdoc-pricing.test.js', // public /pricing page matches the limits the worker enforces
   'landing-real-doc.test.js', // the homepage hero: a screenshot of a real doc
   'signin-github-tab.test.js', // #179: GitHub opens in a new tab, never this one // #142 onboarding: /start page + the modal served with it

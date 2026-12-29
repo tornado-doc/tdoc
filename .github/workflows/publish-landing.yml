@@ -185,6 +185,9 @@ jobs:
           upload tdoc-privacy landing/tdoc-privacy 1
           upload tdoc-open-source-ai-docs landing/tdoc-open-source-ai-docs 1
           upload tdoc-vs-notion-ai landing/tdoc-vs-notion-ai 1
+          upload tdoc-ai-document-editor landing/tdoc-ai-document-editor 1
+          upload tdoc-claude-code-docs landing/tdoc-claude-code-docs 1
+          upload tdoc-mcp-document-tool landing/tdoc-mcp-document-tool 1
 
       - name: Verify tdoc.dev serves the doc, not the fallback
         run: |

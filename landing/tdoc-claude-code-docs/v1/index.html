@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs from Claude Code: publish, comment, revise | tdoc</title>
+<meta name="description" content="Let Claude Code publish HTML docs at a link with tdoc, read your comments, reply and revise. Install the skill or MCP connector. Also Codex, Cursor, ChatGPT.">
+<link rel="canonical" href="https://tdoc.dev/claude-code-docs">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://tdoc.dev/claude-code-docs">
+<meta property="og:title" content="Docs from Claude Code, with tdoc">
+<meta property="og:description" content="Let Claude Code publish HTML docs at a link with tdoc, read your comments, reply and revise. Install the skill or MCP connector. Also Codex, Cursor, ChatGPT.">
+<meta name="twitter:title" content="Docs from Claude Code, with tdoc">
+<meta name="twitter:description" content="Let Claude Code publish HTML docs at a link with tdoc, read your comments, reply and revise. Install the skill or MCP connector. Also Codex, Cursor, ChatGPT.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<style>
+body { background:#fff; }
+  .wrap { font-family:"Inter",system-ui,-apple-system,sans-serif; color:#0a0a0a; font-size:17px; line-height:1.65; }
+  .wrap h1 { font-weight:600; font-size:clamp(34px,5vw,48px); letter-spacing:-.03em; line-height:1.08; margin:0 0 10px; }
+  .wrap h2 { font-weight:600; letter-spacing:-.015em; font-size:24px; margin:44px 0 10px; }
+  .wrap h3 { font-weight:600; font-size:17px; margin:24px 0 4px; }
+  .wrap ul, .wrap ol { padding-left:22px; }
+  .wrap li { margin:4px 0; }
+  .sub { color:#555; font-size:19px; margin:0 0 26px; }
+  .note { border-top:1px solid #e5e5e5; padding-top:12px; margin:22px 0; color:#555; font-size:15px; }
+  .wrap a { color:rgba(10,10,10,.6); text-decoration:none; border-bottom:1px solid rgba(10,10,10,.2); }
+.wrap a.back { display:inline-flex; align-items:center; gap:6px; margin:0 0 26px; font-size:13.5px; font-weight:600; color:#555; text-decoration:none; border-bottom:none; }
+.wrap a.back:hover { color:#0a0a0a; }
+.back svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+.wrap table { border-collapse:collapse; width:100%; margin:18px 0 8px; font-size:15px; line-height:1.5; }
+.wrap th, .wrap td { text-align:left; vertical-align:top; padding:9px 10px; border-top:1px solid #e5e5e5; }
+.wrap thead th { border-top:0; font-weight:600; }
+.wrap td:first-child { color:#555; }
+.tablewrap { overflow-x:auto; }
+.wrap code { overflow-wrap:anywhere; }
+</style>
+</head><body>
+<div class="wrap">
+<a class="back" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to tdoc</a>
+<h1>Docs from Claude Code</h1>
+<p class="sub">Claude Code already has the context: your code, your files, the research it just did. tdoc gives it somewhere to put the write-up. It publishes an HTML document at a link, your team comments on it in the browser, and Claude Code reads those comments, replies to each one and publishes the next version.</p>
+<p class="note">tdoc is free on tdoc.dev and open source under the AGPL v3. The skill and the plugins are in the <a href="https://github.com/tornado-doc/tdoc">GitHub repository</a>.</p>
+
+<h2>Install: skill or connector</h2>
+<p>There are two ways in, and you can have both. The quickest start is to paste this into Claude Code and let it pick: <code>set up https://tdoc.dev/SKILL.md</code></p>
+<h3>The tdoc skill (local plugin)</h3>
+<p>A Claude Code skill with a small command line. It needs Bash, Node.js 18 or later, Python 3, curl and Git on your computer, and no npm install. In a Claude Code session:</p>
+<p><code>/plugin marketplace add tornado-doc/tdoc</code><br><code>/plugin install tdoc@tornado-tdoc</code></p>
+<p>Or paste <code>Install tdoc by following https://github.com/tornado-doc/tdoc/blob/main/ONBOARDING.md</code> and Claude Code installs it, signs you in and makes a first doc. The first publish asks you to approve the connection in your browser. This is the one with the <code>/tdoc</code> commands, PDF import and the comment watcher.</p>
+<h3>tdoc Cloud (MCP connector)</h3>
+<p>Connects Claude Code to tdoc&#8217;s remote MCP server and adds the tdoc skill text. Nothing runs on your computer and no token is stored in the plugin; you sign in with OAuth the first time a tool runs.</p>
+<p><code>claude plugin install tdoc-cloud --marketplace tornado-doc/tdoc</code></p>
+<p>For the server alone: <code>claude mcp add --transport http tdoc https://tdoc.dev/mcp</code>. If the tools do not show up, open <code>/mcp</code> and click Connect on tdoc. With both installed, sign both in to the same tdoc account.</p>
+
+<h2>The /tdoc flow</h2>
+<div class="tablewrap">
+<table>
+  <thead><tr><th scope="col">Command</th><th scope="col">What happens</th></tr></thead>
+  <tbody>
+    <tr><td><code>/tdoc new "&lt;prompt&gt;"</code></td><td>Claude Code writes the document as one HTML page, with text, tables and diagrams, and publishes it to tdoc.dev. You get a link that anyone with it can read; it is not listed anywhere.</td></tr>
+    <tr><td><code>/tdoc publish &lt;slug&gt;</code></td><td>Publishes the latest version, to tdoc.dev or, if you asked for it, to your own Cloudflare or Vercel account.</td></tr>
+    <tr><td><code>/tdoc pull &lt;slug&gt;</code></td><td>Pulls every comment from the published doc.</td></tr>
+    <tr><td><code>/tdoc edit &lt;slug&gt;</code></td><td>Reads the open comments, writes a new version, and replies to each comment.</td></tr>
+    <tr><td><code>/tdoc list</code></td><td>Shows your docs.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Without the slash commands, plain words work too: &#8220;Use tdoc to write a one-page summary of this discussion&#8221;, or &#8220;Read all comments on my tdoc and fix them.&#8221;</p>
+
+<h2>What Claude Code does with your comments</h2>
+<p>Through the connector, the loop is a few tool calls. <code>get_comments</code> returns the open threads on a doc: the text each comment is anchored to, the comment and its replies. Claude Code decides per comment whether to change the doc, answer, or ask you. It makes the change, publishes a new version, and calls <code>reply_to_comment</code> on every thread with a status:</p>
+<ul>
+  <li><b>applied:</b> the new version changed the doc for this comment, and the reply names that version.</li>
+  <li><b>answered:</b> it was a question, answered without an edit.</li>
+  <li><b>question:</b> Claude Code needs your call before acting.</li>
+  <li><b>partial:</b> part of it is done, and the reply says what is left.</li>
+</ul>
+<p>The reply appears in the thread under the agent&#8217;s own name, so reviewers see what changed without asking you. A small fix is an exact find and replace (<code>edit_doc</code>); a rewrite goes up as a whole new version.</p>
+
+<h2>Keep listening</h2>
+<ul>
+  <li><b>In a session:</b> Claude Code can call <code>wait_for_comments</code> in a loop, or run <code>tdoc-watch &lt;slug&gt;</code>, and handle each new comment as it is left.</li>
+  <li><b>While you are away:</b> reviewers can pick Send to agent on a comment. With <code>tdoc-daemon</code> installed on your computer (Claude Code asks before setting it up), Claude Code or Codex gets the comment, runs the <code>/tdoc edit</code> flow and replies.</li>
+</ul>
+
+<h2>Also works with</h2>
+<p>The same skill and MCP server serve other agents. Setup for each app is in <a href="/llms.txt">tdoc.dev/llms.txt</a>.</p>
+<ul>
+  <li><b>Codex:</b> <code>codex plugin marketplace add tornado-doc/tdoc &amp;&amp; codex plugin add tdoc@tornado-tdoc</code>, or the server alone with <code>codex mcp add tdoc --url https://tdoc.dev/mcp</code>.</li>
+  <li><b>Cursor and VS Code:</b> a one-click install link adds the MCP server; you sign in once.</li>
+  <li><b>ChatGPT:</b> add tdoc as a custom MCP server under Plugins (needs a paid ChatGPT plan).</li>
+  <li><b>Gemini CLI:</b> install the Gemini extension from the repository&#8217;s <code>plugins/gemini</code> folder.</li>
+  <li><b>Claude.ai and Claude Desktop:</b> add a custom connector with the URL <code>https://tdoc.dev/mcp</code>.</li>
+</ul>
+<p>The full tool list is on <a href="/mcp-document-tool">tdoc&#8217;s MCP server</a> page.</p>
+
+<h2>Open source</h2>
+<p>tdoc is open source under the GNU AGPL v3, with a commercial licence available. Publish to tdoc.dev, or self-host on your own Cloudflare or Vercel account. tdoc does not run a model or send an AI bill: Claude Code does the writing on your own plan. Free to start; see <a href="/pricing">pricing</a>.</p>
+
+<h2>See also</h2>
+<ul>
+  <li><a href="/ai-document-editor">Open-source AI document editor</a>: comments, versions, sheets, slides and PDFs</li>
+  <li><a href="/mcp-document-tool">tdoc&#8217;s MCP server</a>: every tool and how to connect</li>
+  <li><a href="/open-source-ai-docs">Open-source AI docs</a>: what tdoc is</li>
+  <li><a href="/vs-notion-ai">tdoc vs Notion AI and Google Docs</a></li>
+</ul>
+
+</div>
+</body></html>
