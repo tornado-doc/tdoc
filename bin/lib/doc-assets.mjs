@@ -57,11 +57,24 @@ export async function inlinePageImages({ base, html, dir, log = () => {} }) {
   }
   // Too big as they are: made again from the PDF at a resolution that fits,
   // if the HTML is still the one tdoc-new made from it.
+  // source.json is a file in the doc's folder like any other: the PDF it
+  // names is read only from inside that folder; one elsewhere is named for
+  // the person to confirm, never opened on the file's word.
   let source = null;
   try { source = JSON.parse(fs.readFileSync(path.join(dir, 'pdf-pages', 'source.json'), 'utf8')); } catch {}
-  const same = source && typeof source.pdf === 'string' && fs.existsSync(source.pdf)
+  const same = source && typeof source.pdf === 'string' && source.pdf
     && source.sha === crypto.createHash('sha256').update(String(html)).digest('hex');
-  if (same) {
+  const pdf = same ? path.resolve(dir, source.pdf) : '';
+  let inside = false;
+  if (pdf && fs.existsSync(pdf)) {
+    const folder = fs.realpathSync(path.dirname(path.resolve(dir)));
+    inside = fs.realpathSync(pdf).startsWith(folder + path.sep);
+  }
+  if (pdf && !inside) {
+    throw new DocAssetError(`${unstored}, and these ${names.length} pages inlined come to ${(Buffer.byteLength(inline) / 1024 / 1024).toFixed(1)} MB, over the ${Math.round(DEFAULT_MAX_BYTES / 1024)} KB a version holds. The doc was made from ${pdf}${fs.existsSync(pdf) ? '' : ' (no longer there)'}, outside the doc's folder: if that is the right PDF, make the doc again inlined from it: tdoc-new --from-pdf ${JSON.stringify(pdf)} --inline-images, then publish.`, 'doc_assets_unavailable');
+  }
+  if (inside) {
+    source.pdf = pdf;
     const { convertPdf } = await import('./pdf-to-html.mjs');
     let out;
     try { out = convertPdf(source.pdf, { title: source.title || '', pages: source.pages || '' }); } catch (error) {

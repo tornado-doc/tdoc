@@ -24,8 +24,12 @@
 //     it refused exactly); a duplicate's copies count against its account,
 //     and a copy that stops part way is cleaned up;
 //   - the cleanup reaches an expired upload under thousands of fresh markers
-//     (hour-keyed markers, R2 pages of 1000);
-//   - keys: one copied into another doc is stripped on save; a key names a
+//     (hour-keyed markers, R2 pages of 1000), runs on a time/subrequest
+//     budget rather than a slug count, finishes files a stopped run left
+//     dying, and drops lapsed reader handles; one account holds pending
+//     uploads on at most 10 slugs no doc has; a commit re-checks the limits;
+//   - keys: one copied into another doc is stripped on save, wherever it is
+//     in the query; a key names a
 //     session handle the ledger knows, not the session; a key's verdict is
 //     remembered for TDOC_DOC_ASSET_VERDICT_MS;
 //   - no server key: the store says it is unavailable (clients inline);
@@ -374,11 +378,13 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
     assert.equal((await upload(julie, 'private-a', 1, doc(page(1, secret.body.url)), { meta: { title: 'A', access: { visibility: 'private', allowed_users: [] } } })).status, 200);
     const key = keyedPaths((await frame('private-a', 1, julie.cookie)).text)[0];
     assert.equal((await getAsset(key)).status, 200);
-    const html = doc(page(1, key), page(2, `https://tdoc.dev${key}`), `<p><a href="${key}&x=1">x</a></p>`);
+    const [kpath, kval] = key.split('?k=');
+    const html = doc(page(1, key), page(2, `https://tdoc.dev${key}`), `<p><a href="${key}&x=1">x</a> <a href="${kpath}?x=1&amp;k=${kval}">y</a> <a href="${kpath}?x=2&%6B=${kval}">z</a></p>`);
     const pub = await upload(julie, 'public-b', 1, html, { meta: { title: 'B', access: { visibility: 'unlisted', signin_required: false } } });
     assert.equal(pub.status, 200, pub.text);
     const stored = env.DOCS.map.get('docs/public-b/v1/index.html');
-    assert.ok(!/\?k=/.test(stored), 'no key stored');
+    assert.ok(!stored.includes(kval), 'no key stored, wherever it was in the query');
+    assert.ok(stored.includes(`${kpath}?x=1"`) && stored.includes(`${kpath}?x=2"`), 'the rest of the query kept');
     assert.ok(stored.includes(`src="${secret.body.url}"`) && stored.includes(`src="https://tdoc.dev${secret.body.url}"`));
     // The browser save strips them too.
     const created = (await call('/api/doc/create', { method: 'POST', cookie: julie.cookie, headers: O, body: {} })).body.slug;
@@ -396,6 +402,69 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
     assert.equal((await getAsset(key)).status, 200);
     env.COMMENTS.stateFor(ledgerName('private-a')).storage.sql.exec('DELETE FROM doc_asset_handles');
     assert.ok([401, 403].includes((await getAsset(key)).status), 'unknown handle: no session');
+  });
+
+  await t('the cleanup runs on a budget, not a fixed count: well past 200 slugs a run, and the rest next hour', async () => {
+    const old = new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString().slice(0, 13).replace(/[-T]/g, '');
+    for (let i = 0; i < 1500; i++) env.DOCS.map.set(`doc-asset-pending/${old}/burst-${String(i).padStart(4, '0')}`, '');
+    const left = () => [...env.DOCS.map.keys()].filter((k) => k.startsWith(`doc-asset-pending/${old}/burst-`)).length;
+    await worker.scheduled({ scheduledTime: Date.now() }, env);
+    const after1 = left();
+    assert.ok(after1 <= 1500 - 500, `one run cleared ${1500 - after1}`);
+    assert.ok(after1 > 0, 'stopped at its subrequest budget');
+    for (let i = 0; i < 4 && left(); i++) await worker.scheduled({ scheduledTime: Date.now() }, env);
+    assert.equal(left(), 0);
+  });
+
+  await t('one account holds pending uploads on at most 10 slugs no doc has; publishing one frees its place', async () => {
+    const una = await issue(worker, env, 'una');
+    for (let i = 0; i < 10; i++) assert.equal((await put(`una-${i}`, jpeg(`una${i}`), { token: una.token })).status, 200, `slug ${i}`);
+    assert.equal((await put('una-0', jpeg('una0b'), { token: una.token })).status, 200, 'a slug it holds already');
+    const over = await put('una-10', jpeg('una10'), { token: una.token });
+    assert.equal(over.status, 429, over.text);
+    assert.equal(over.body.error, 'doc_assets_unclaimed_full');
+    assert.equal((await upload(una, 'una-3', 1, doc(page(1, `/d/una-3/assets/${crypto.createHash('sha256').update(jpeg('una3')).digest('hex')}.jpg`)))).status, 200);
+    assert.equal((await put('una-10', jpeg('una10'), { token: una.token })).status, 200, 'freed by the publish');
+    assert.equal((await put('una-3', jpeg('una3b'), { token: una.token })).status, 200, 'its own doc now: no place needed');
+  });
+
+  await t('a commit re-checks the doc\'s limits (uploads by two writers that fit each one\'s share, not the doc)', async () => {
+    const files = ['cap-a', 'cap-b'].map((x) => `${crypto.createHash('sha256').update(x).digest('hex')}.jpg`);
+    await ledgerRows('cap-doc', 'SELECT 1');
+    const sql = env.COMMENTS.stateFor(ledgerName('cap-doc')).storage.sql;
+    sql.exec('INSERT INTO doc_asset_files (file, bytes, committed) VALUES (?, ?, 1)', `${'c'.repeat(64)}.jpg`, 250 * 1024 * 1024 - 100);
+    files.forEach((f, i) => {
+      sql.exec('INSERT INTO doc_asset_files (file, bytes) VALUES (?, 60)', f);
+      sql.exec('INSERT INTO doc_asset_pending (file, by, at) VALUES (?, ?, ?)', f, i ? 'writer-b' : 'writer-a', Date.now());
+      env.DOCS.map.set(`doc-assets/cap-doc/${f}`, 'x');
+    });
+    const r = await upload(julie, 'cap-doc', 1, doc(page(1, `/d/cap-doc/assets/${files[0]}`), page(2, `/d/cap-doc/assets/${files[1]}`)));
+    assert.equal(r.status, 413, r.text);
+    assert.equal(r.body.error, 'doc_assets_full');
+    assert.deepEqual((await ledgerRows('cap-doc', 'SELECT file FROM doc_asset_files WHERE committed = 0 ORDER BY file')).map((x) => x.file), [...files].sort(), 'nothing committed');
+  });
+
+  await t('lapsed reader handles leave the ledger: dropped on the next write, and by the cleanup a day on', async () => {
+    const f = await frame('private-a', 1, julie.cookie);
+    assert.ok(keyedPaths(f.text).length);
+    const hour = new Date().toISOString().slice(0, 13).replace(/[-T]/g, '');
+    assert.ok(env.DOCS.map.has(`doc-asset-pending/${hour}/private-a`), 'a marker for the handle');
+    const sql = env.COMMENTS.stateFor(ledgerName('private-a')).storage.sql;
+    sql.exec("INSERT INTO doc_asset_handles (h, sid, until) VALUES ('old-handle', 'deadbeef', ?)", Date.now() - 1000);
+    await ledgerOp('private-a', { kind: 'handle', h: 'new-handle', sid: 'cafe', until: Date.now() + 3600e3 });
+    assert.deepEqual((await ledgerRows('private-a', "SELECT h FROM doc_asset_handles WHERE h = 'old-handle'")), [], 'dropped on write');
+    await worker.scheduled({ scheduledTime: Date.now() + 25 * 3600 * 1000 }, env);
+    assert.equal((await ledgerRows('private-a', 'SELECT h FROM doc_asset_handles')).length, 0, 'all lapsed by then');
+  });
+
+  await t('a cleanup stopped part way is finished by a later one (files stuck dying over 30 minutes)', async () => {
+    const s = await put('stuck-doc', jpeg('stuck'), { token: julie.token });
+    const sql = env.COMMENTS.stateFor(ledgerName('stuck-doc')).storage.sql;
+    sql.exec('DELETE FROM doc_asset_pending');
+    sql.exec('UPDATE doc_asset_files SET dying = ?', Date.now() - 31 * 60 * 1000);
+    await worker.scheduled({ scheduledTime: Date.now() + 25 * 3600 * 1000 }, env);
+    assert.equal(env.DOCS.map.has(`doc-assets/stuck-doc/${s.body.file}`), false, 'bytes deleted');
+    assert.equal((await ledgerRows('stuck-doc', 'SELECT * FROM doc_asset_files')).length, 0, 'row reaped');
   });
 
   await t('a duplicate\'s copies count against the duplicating account, and a copy that stops part way is cleaned up', async () => {
@@ -543,6 +612,22 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
         return fetchImplFor(env)(url, init);
       } });
       assert.equal(down.inlined, 3);
+      // Too big as they are: made again from the PDF only when it is inside
+      // the doc's folder; one elsewhere is named for the person to confirm.
+      const big = path.join(root, 'big-doc', 'v1');
+      fs.mkdirSync(path.join(big, 'pdf-pages'), { recursive: true });
+      const bigHtml = doc(...[1, 2, 3].map((n) => page(n, `pdf-pages/p-${n}.jpg`)));
+      for (const n of [1, 2, 3]) fs.writeFileSync(path.join(big, 'pdf-pages', `p-${n}.jpg`), Buffer.concat([jpeg(n), Buffer.alloc(700 * 1024)]));
+      const sourceAt = (pdf) => fs.writeFileSync(path.join(big, 'pdf-pages', 'source.json'), JSON.stringify({ pdf, pages: '', title: 'Big', sha: crypto.createHash('sha256').update(bigHtml).digest('hex') }));
+      sourceAt(pdfFile);
+      await assert.rejects(helper.storePageImages({ base: 'https://tdoc.dev', token: julie.token, slug: 'big-doc', html: bigHtml, dir: big, fetchImpl: bareFetch }),
+        (e) => e.code === 'doc_assets_unavailable' && e.message.includes(pdfFile) && /outside the doc's folder/.test(e.message) && /--inline-images/.test(e.message));
+      fs.copyFileSync(pdfFile, path.join(root, 'big-doc', 'report.pdf'));
+      sourceAt('../report.pdf');
+      const remade = await helper.storePageImages({ base: 'https://tdoc.dev', token: julie.token, slug: 'big-doc', html: bigHtml, dir: big, fetchImpl: bareFetch });
+      assert.equal(remade.inlined, 3);
+      assert.equal((remade.html.match(/src="data:image\/jpeg;base64,/g) || []).length, 3);
+      assert.ok(Buffer.byteLength(remade.html) < 1900 * 1024);
       // More pages than an inlined doc takes.
       const many = Array.from({ length: 51 }, (_, i) => `<img src="pdf-pages/p-${i + 1}.jpg">`).join('');
       await assert.rejects(helper.storePageImages({ base: 'https://tdoc.dev', token: julie.token, slug: 'cli-report', html: many, dir: path.dirname(htmlPath), fetchImpl: bareFetch }),

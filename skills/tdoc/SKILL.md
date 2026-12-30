@@ -156,8 +156,8 @@ Limits: 300 pages per doc at up to 150 dpi, 4 MB a page image, and the words
 of all pages must fit one 2 MB version (a PDF over that is refused with the
 `--pages` range to use); publish a longer PDF as several docs. On a server
 that does not store doc images, `tdoc-publish` inlines the pages instead (up
-to 50 pages, the resolution stepping down to fit 2 MB) and says so;
-`--inline-images` asks for that from the start. Readers can also drag a box on a page (a chart, a
+to 50 pages) and says so; when they do not fit 2 MB it says to make the doc
+again with `--inline-images`, which steps the resolution down to fit. Readers can also drag a box on a page (a chart, a
 figure, a scan) to comment on that region: `get_comments` shows
 `[PDF page N, region x A–B%, y C–D% of the page]` and returns `pdf_region`
 (fractions of the page image, origin top-left). A scanned PDF with no text
