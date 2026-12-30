@@ -26,10 +26,13 @@
 //   - the cleanup reaches an expired upload under thousands of fresh markers
 //     (hour-keyed markers, R2 pages of 1000), runs on a time/subrequest
 //     budget rather than a slug count, finishes files a stopped run left
-//     dying, and drops lapsed reader handles; one account holds pending
+//     dying, and drops lapsed reader handles (their own queue, one marker a
+//     slug a day, swept after the uploads); it takes the subrequests the
+//     cron run has left after the Trash purge (measured here); one account holds pending
 //     uploads on at most 10 slugs no doc has; a commit re-checks the limits;
 //   - keys: one copied into another doc is stripped on save, wherever it is
-//     in the query; a key names a
+//     in the query, or written with character references (&#63;k=,
+//     &quest;k=, &#46;jpg); a key names a
 //     session handle the ledger knows, not the session; a key's verdict is
 //     remembered for TDOC_DOC_ASSET_VERDICT_MS;
 //   - no server key: the store says it is unavailable (clients inline);
@@ -447,14 +450,59 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
   await t('lapsed reader handles leave the ledger: dropped on the next write, and by the cleanup a day on', async () => {
     const f = await frame('private-a', 1, julie.cookie);
     assert.ok(keyedPaths(f.text).length);
-    const hour = new Date().toISOString().slice(0, 13).replace(/[-T]/g, '');
-    assert.ok(env.DOCS.map.has(`doc-asset-pending/${hour}/private-a`), 'a marker for the handle');
+    const handleMarkers = (slug) => [...env.DOCS.map.keys()].filter((k) => k.startsWith('doc-asset-handles/') && k.endsWith(`/${slug}`));
+    assert.equal(handleMarkers('private-a').length, 1, 'one marker in the handle queue');
     const sql = env.COMMENTS.stateFor(ledgerName('private-a')).storage.sql;
     sql.exec("INSERT INTO doc_asset_handles (h, sid, until) VALUES ('old-handle', 'deadbeef', ?)", Date.now() - 1000);
     await ledgerOp('private-a', { kind: 'handle', h: 'new-handle', sid: 'cafe', until: Date.now() + 3600e3 });
     assert.deepEqual((await ledgerRows('private-a', "SELECT h FROM doc_asset_handles WHERE h = 'old-handle'")), [], 'dropped on write');
     await worker.scheduled({ scheduledTime: Date.now() + 25 * 3600 * 1000 }, env);
     assert.equal((await ledgerRows('private-a', 'SELECT h FROM doc_asset_handles')).length, 0, 'all lapsed by then');
+  });
+
+  await t('reader handles have their own queue: one marker a slug a day, swept after the pending uploads', async () => {
+    const up = await put('many-readers', jpeg('mr'), { token: julie.token });
+    assert.equal((await upload(julie, 'many-readers', 1, doc(page(1, up.body.url)), { meta: { title: 'M', access: { visibility: 'unlisted', signin_required: false } } })).status, 200);
+    for (const who of [julie, bob, eve]) assert.equal((await frame('many-readers', 1, who.cookie)).status, 200);
+    const mine = [...env.DOCS.map.keys()].filter((k) => k.endsWith('/many-readers'));
+    assert.equal(mine.filter((k) => k.startsWith('doc-asset-handles/')).length, 1, 'three readers, one handle marker');
+    assert.equal(mine.filter((k) => k.startsWith('doc-asset-pending/')).length, 1, 'only the upload\'s marker in the pending queue');
+    // 3000 due handle markers never hold up an expired upload.
+    const old = await put('zz-after-handles', jpeg('zah'), { token: julie.token });
+    const due = new Date(Date.now() - 3600e3).toISOString().slice(0, 13).replace(/[-T]/g, '');
+    for (let i = 0; i < 3000; i++) env.DOCS.map.set(`doc-asset-handles/${due}/h-${String(i).padStart(4, '0')}`, '');
+    await worker.scheduled({ scheduledTime: Date.now() + 25 * 3600 * 1000 }, env);
+    assert.equal(env.DOCS.map.has(`doc-assets/zz-after-handles/${old.body.file}`), false, 'the upload was cleaned first');
+    const leftH = () => [...env.DOCS.map.keys()].filter((k) => k.startsWith(`doc-asset-handles/${due}/h-`)).length;
+    assert.ok(leftH() < 3000, 'the handle queue got the rest of the budget');
+    for (let i = 0; i < 10 && leftH(); i++) await worker.scheduled({ scheduledTime: Date.now() + 25 * 3600 * 1000 }, env);
+    assert.equal(leftH(), 0);
+    assert.equal((await ledgerRows('many-readers', 'SELECT * FROM doc_asset_handles')).length, 0, 'lapsed handles swept');
+  });
+
+  await t('the cleanup takes the subrequests the cron run has left after the Trash purge', async () => {
+    const env3 = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev', TDOC_EMAIL_ALIAS_SECRET: 'test-secret-for-doc-assets', TDOC_DOC_ASSET_VERDICT_MS: '0' });
+    const f3 = fetchImplFor(env3);
+    const tara = await issue(worker, env3, 'tara');
+    for (let i = 0; i < 40; i++) {
+      const slug = `trash-${i}`;
+      const r = await f3('https://tdoc.dev/api/upload', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tara.token}` }, body: JSON.stringify({ slug, version: 1, html: `<h1>${slug}</h1><p>words</p>`, meta: { title: slug } }) });
+      assert.equal(r.status, 200);
+      const d = await worker.fetch(req(`/api/doc?slug=${slug}`, { method: 'DELETE', cookie: tara.cookie, headers: O }), env3, {});
+      assert.equal(d.status, 200);
+    }
+    const logs = [];
+    const log = console.log;
+    console.log = (...a) => { logs.push(a.join(' ')); };
+    try { await worker.scheduled({ scheduledTime: Date.now() + 31 * 24 * 3600 * 1000 }, env3); } finally { console.log = log; }
+    assert.ok(logs.some((l) => /\[trash\] purged 40 doc/.test(l)), logs.join('\n'));
+    const line = logs.find((l) => /\[doc-assets\].*budget/.test(l)) || '';
+    const m = /budget (\d+) subrequests after (\d+)/.exec(line);
+    assert.ok(m, `budget line: ${logs.join('\n')}`);
+    const [budget, used] = [Number(m[1]), Number(m[2])];
+    console.log(`    (Trash purge of 40 docs: ${used} subrequests; doc-asset budget ${budget})`);
+    assert.ok(used > 400, `a full Trash batch is heavy (${used})`);
+    assert.equal(budget, Math.max(0, Math.min(600, 1000 - 100 - used)));
   });
 
   await t('a cleanup stopped part way is finished by a later one (files stuck dying over 30 minutes)', async () => {

@@ -29002,6 +29002,15 @@ const DOC_ASSET_KEY_WINDOW = 6 * 60 * 60 * 1000;
 // subrequests (a Worker's invocation allows 1,000, and the cron does more).
 const DOC_ASSET_PURGE_BUDGET_MS = 60 * 1000;
 const DOC_ASSET_PURGE_MAX_OPS = 600;
+// What one cron invocation may make, and what is kept back from the count
+// (calls not made through a binding).
+const DOC_ASSET_CRON_SUBREQUESTS = 1000;
+const DOC_ASSET_CRON_MARGIN = 100;
+// Reader handles: a queue of their own (doc-asset-handles/<hour>/<slug>,
+// keyed by when they are due), at most one marker per slug a day, and the
+// cleanup reaches it only after the pending uploads.
+const DOC_ASSET_HANDLE_PREFIX = 'doc-asset-handles/';
+const DOC_ASSET_HANDLE_SWEEP = 24 * 60 * 60 * 1000;
 // Slugs no doc has yet that one account may hold pending uploads on at once
 // (each is a cleanup marker an hour); publishing the doc frees its place.
 const DOC_ASSET_UNCLAIMED_SLUGS = 10;
@@ -29053,16 +29062,38 @@ function docAssetParamName(param) {
   try { name = decodeURIComponent(name.replace(/\+/g, ' ')); } catch {}
   return name;
 }
+// The ASCII characters a URL is made of that HTML has named references for.
+const DOC_ASSET_NAMED_REFS = { amp: '&', quest: '?', period: '.', sol: '/', equals: '=', num: '#', colon: ':', lowbar: '_', percnt: '%', plus: '+', semi: ';', commat: '@', excl: '!', dollar: '$', ast: '*', comma: ',', Tab: '', NewLine: '' };
+function docAssetDecodeRefs(s) {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[A-Za-z]+);?/gi, (m, n) => {
+    if (n[0] === '#') {
+      const code = n[1] === 'x' || n[1] === 'X' ? parseInt(n.slice(2), 16) : parseInt(n.slice(1), 10);
+      try { return String.fromCodePoint(code); } catch { return m; }
+    }
+    return Object.prototype.hasOwnProperty.call(DOC_ASSET_NAMED_REFS, n) ? DOC_ASSET_NAMED_REFS[n] : m;
+  });
+}
+function docAssetStripQuery(m, path, query) {
+  const parts = query.split(/(&amp;|&#0*38;?|&#x0*26;?|&(?!#))/i);
+  const params = parts.filter((_, i) => i % 2 === 0);
+  const kept = params.filter((param) => param === '' || docAssetParamName(param) !== 'k');
+  if (kept.length === params.length) return m;
+  const rest = kept.filter(Boolean);
+  return rest.length ? `${path}?${rest.join(parts[1] || '&')}` : path;
+}
+// Plain URLs first; then any URL-ish run written with character references
+// (&#63;k=, &quest;k=, &#46;jpg...), read as the browser would: one that
+// names a doc's image with a key is written out plainly, without it.
 function stripDocAssetKeys(html) {
   const s = String(html);
-  if (s.indexOf('/assets/') === -1 || s.indexOf('?') === -1) return s;
-  return s.replace(DOC_ASSET_ANY_KEYED_RE, (m, path, query) => {
-    const parts = query.split(/(&amp;|&#0*38;?|&#x0*26;?|&(?!#))/i);
-    const params = parts.filter((_, i) => i % 2 === 0);
-    const kept = params.filter((param) => param === '' || docAssetParamName(param) !== 'k');
-    if (kept.length === params.length) return m;
-    const rest = kept.filter(Boolean);
-    return rest.length ? `${path}?${rest.join(parts[1] || '&')}` : path;
+  let out = s.indexOf('/assets/') === -1 || s.indexOf('?') === -1 ? s : s.replace(DOC_ASSET_ANY_KEYED_RE, docAssetStripQuery);
+  if (!/&(?:#|[A-Za-z]+;)/.test(out)) return out;
+  return out.replace(/[^"'\s<>()\\]+/g, (tok) => {
+    if (tok.indexOf('&') === -1) return tok;
+    const plain = docAssetDecodeRefs(tok);
+    if (plain === tok || plain.indexOf('/assets/') === -1) return tok;
+    const stripped = plain.replace(DOC_ASSET_ANY_KEYED_RE, docAssetStripQuery);
+    return stripped === plain ? tok : stripped.replace(/&/g, '&amp;');
   });
 }
 // The files the HTML names for `slug` (a Set), and the HTML with no key in it.
@@ -29123,6 +29154,8 @@ function docAssetLedgerHandle(store, name, op) {
     // On an account's own instance (DOC_ASSET_STORE_PREFIX:acct:<id>): the
     // slugs no doc has yet it holds pending uploads on.
     sql.exec('CREATE TABLE IF NOT EXISTS doc_asset_unclaimed (slug TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+    // `handles_due`: when the handle queue's marker for this slug is due.
+    sql.exec('CREATE TABLE IF NOT EXISTS doc_asset_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL)');
     store._docAssetReady = true;
   }
   const rows = (q, ...p) => [...sql.exec(q, ...p)];
@@ -29219,7 +29252,23 @@ function docAssetLedgerHandle(store, name, op) {
     // No session id stays here past its key.
     sql.exec('DELETE FROM doc_asset_handles WHERE until < ?', now);
     sql.exec('INSERT INTO doc_asset_handles (h, sid, until) VALUES (?, ?, ?) ON CONFLICT(h) DO UPDATE SET until = max(until, excluded.until)', h, sid, Number(op.until) || now);
-    return { ok: true };
+    // One marker in the handle queue a day: none while one is still to come
+    // (that sweep re-queues itself for whatever it leaves).
+    const due = rows("SELECT v FROM doc_asset_meta WHERE k = 'handles_due'")[0];
+    if (due && Number(due.v) > now) return { ok: true };
+    const next = now + DOC_ASSET_HANDLE_SWEEP;
+    sql.exec("INSERT INTO doc_asset_meta (k, v) VALUES ('handles_due', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", next);
+    return { ok: true, marker: next };
+  }
+  // The handle queue's sweep: lapsed handles go; if any are left, the next
+  // sweep is due an hour after the last of them lapses.
+  if (kind === 'expire_handles') {
+    sql.exec('DELETE FROM doc_asset_handles WHERE until < ?', now);
+    const last = Number((rows('SELECT max(until) AS u FROM doc_asset_handles')[0] || {}).u) || 0;
+    if (!last) { sql.exec("DELETE FROM doc_asset_meta WHERE k = 'handles_due'"); return { ok: true }; }
+    const next = Math.max(last, now) + 60 * 60 * 1000;
+    sql.exec("INSERT INTO doc_asset_meta (k, v) VALUES ('handles_due', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", next);
+    return { ok: true, requeue: next };
   }
   // An account's unclaimed slugs (its own instance): `slug` joins them unless
   // it holds `max` already; places older than `ttl` have lapsed.
@@ -29241,6 +29290,7 @@ function docAssetLedgerHandle(store, name, op) {
     return { ok: true };
   }
   if (kind === 'drop') {
+    sql.exec('DELETE FROM doc_asset_meta');
     sql.exec('DELETE FROM doc_asset_files');
     sql.exec('DELETE FROM doc_asset_pending');
     sql.exec('DELETE FROM doc_asset_handles');
@@ -29361,12 +29411,12 @@ async function docAssetToken(env, slug, sid, now = Date.now()) {
     if (DOC_ASSET_HANDLES.get(memo) !== e) {
       // No handle stored: the key is a logged-out reader's (it opens a
       // doc's images only where the doc is open to anyone with the link).
-      const out = await docAssetLedger(env, slug, { kind: 'handle', h, sid, until: e });
+      const out = await docAssetLedger(env, slug, { kind: 'handle', h, sid, until: e, now });
       if (!out) h = '';
       else {
-        // The cleanup visits the slug a day on and drops lapsed handles,
-        // so no session id sits in a ledger nobody touches again.
-        try { await env.DOCS.put(docAssetMarkerKey(slug, now), ''); } catch {}
+        // The handle queue visits the slug when due and drops lapsed
+        // handles, so no session id sits in a ledger nobody touches again.
+        if (out.marker) { try { await env.DOCS.put(`${DOC_ASSET_HANDLE_PREFIX}${docAssetHour(out.marker)}/${slug}`, ''); } catch {} }
         if (DOC_ASSET_HANDLES.size > 5000) DOC_ASSET_HANDLES.clear();
         DOC_ASSET_HANDLES.set(memo, e);
       }
@@ -29610,8 +29660,70 @@ async function purgeExpiredDocAssets(env, now = Date.now(), { budgetMs = DOC_ASS
     if (!listed.truncated || !listed.cursor) break;
     cursor = listed.cursor;
   }
+  // Then the handle queue, in what is left: markers are keyed by when they
+  // are due, so those whose hour has passed come first.
+  let handles = 0;
+  const nowHour = docAssetHour(now);
+  cursor = undefined;
+  handleQueue: for (;;) {
+    if (more || spent()) { more = true; break; }
+    ops += 1;
+    const listed = await env.DOCS.list({ prefix: DOC_ASSET_HANDLE_PREFIX, ...(cursor ? { cursor } : {}) });
+    for (const o of listed.objects || []) {
+      const [hour, slug] = String(o.key).slice(DOC_ASSET_HANDLE_PREFIX.length).split('/');
+      if (!/^\d{10}$/.test(hour || '') || !isValidSlug(slug || '')) { finished.push(o.key); continue; }
+      if (hour >= nowHour) break handleQueue;
+      if (clock() >= deadline || ops + 3 > maxOps) { more = true; break handleQueue; }
+      ops += 1;
+      const out = await docAssetLedger(env, slug, { kind: 'expire_handles', now });
+      if (!out) continue;
+      handles += 1;
+      if (out.requeue) { ops += 1; await env.DOCS.put(`${DOC_ASSET_HANDLE_PREFIX}${docAssetHour(out.requeue)}/${slug}`, ''); }
+      finished.push(o.key);
+    }
+    if (!listed.truncated || !listed.cursor) break;
+    cursor = listed.cursor;
+  }
   await flush();
-  return { deleted, slugs, more };
+  return { deleted, slugs, handles, more };
+}
+
+// Counts the cron's binding calls (R2, KV, Durable Object stubs, queue
+// sends), so the doc-asset cleanup can take the subrequests the run has
+// left. The bindings are counted in place (their identity is what several
+// caches key on), only for the run, and restored after; calls made meanwhile
+// by requests in the same isolate count too, which only errs low on the
+// budget. A binding that cannot be patched is simply not counted.
+function countBindingCalls(env) {
+  let n = 0;
+  const undo = [];
+  const patch = (obj, method, wrapResult = null) => {
+    const orig = obj && obj[method];
+    if (typeof orig !== 'function') return;
+    const own = Object.prototype.hasOwnProperty.call(obj, method);
+    try {
+      obj[method] = function (...args) {
+        if (!wrapResult) n += 1;
+        const out = orig.apply(this, args);
+        return wrapResult ? wrapResult(out) : out;
+      };
+      if (obj[method] === orig) return;
+      undo.push(() => { try { if (own) obj[method] = orig; else delete obj[method]; } catch {} });
+    } catch {}
+  };
+  for (const name of ['DOCS', 'META']) {
+    for (const m of ['get', 'getWithMetadata', 'put', 'delete', 'list', 'head']) patch(env && env[name], m);
+  }
+  for (const name of ['BACKUP_QUEUE', 'PREVIEW_QUEUE']) patch(env && env[name], 'send');
+  // A Durable Object call is the stub's fetch.
+  patch(env && env.COMMENTS, 'get', (stub) => {
+    if (stub && typeof stub.fetch === 'function') {
+      const f = stub.fetch;
+      try { stub.fetch = function (...args) { n += 1; return f.apply(this, args); }; } catch { n += 1; }
+    }
+    return stub;
+  });
+  return { count: () => n, restore: () => { for (const f of undo.splice(0).reverse()) f(); } };
 }
 // Everything a doc stores beside its versions, when the doc itself goes (its
 // cleanup markers lapse on their own).
@@ -38232,20 +38344,17 @@ const tdocHandlers = {
   // Cron (wrangler.toml [triggers]): empties Trash of whatever has waited
   // out its TRASH_DAYS, and finishes deleting accounts past their window. A deploy without the trigger still purges, lazily:
   // every Trash list erases its own expired rows (listTrash).
-  async scheduled(event, env) {
+  async scheduled(event, rawEnv) {
     const now = event && Number.isFinite(event.scheduledTime) ? event.scheduledTime : Date.now();
+    // Every binding call this run makes is counted (an invocation allows
+    // 1,000 subrequests): the doc-asset cleanup, last, takes what is left.
+    const counted = countBindingCalls(rawEnv);
+    const env = rawEnv;
     try {
       const out = await purgeExpiredTrash(env, now);
       if (out.docs.length || out.folders.length) console.log(`[trash] purged ${out.docs.length} doc(s), ${out.folders.length} folder(s)`);
     } catch (error) {
       console.error('[trash] purge failed:', error && error.message ? error.message : String(error));
-    }
-    // Doc images uploaded a day ago that no version names (doc assets).
-    try {
-      const out = await purgeExpiredDocAssets(env, now);
-      if (out.deleted || out.more) console.log(`[doc-assets] purged ${out.deleted} pending object(s) from ${out.slugs} slug(s)${out.more ? '; more next hour' : ''}`);
-    } catch (error) {
-      console.error('[doc-assets] purge failed:', error && error.message ? error.message : String(error));
     }
     // MCP uploads (create_upload) never committed, or left after a commit.
     try {
@@ -38261,6 +38370,19 @@ const tdocHandlers = {
       if (out.purged.length || out.anonymized.length) console.log(`[account-delete] purged ${out.purged.length} account(s), anonymized comments on ${out.anonymized.length} doc(s)`);
     } catch (error) {
       console.error('[account-delete] purge failed:', error && error.message ? error.message : String(error));
+    }
+    // Doc images uploaded a day ago that no version names, and lapsed
+    // reader handles (doc assets), in the subrequests the run has left.
+    try {
+      const used = counted.count();
+      counted.restore();
+      const maxOps = Math.max(0, Math.min(DOC_ASSET_PURGE_MAX_OPS, DOC_ASSET_CRON_SUBREQUESTS - DOC_ASSET_CRON_MARGIN - used));
+      const out = await purgeExpiredDocAssets(rawEnv, now, { maxOps });
+      if (out.deleted || out.more || out.handles) console.log(`[doc-assets] purged ${out.deleted} pending object(s) from ${out.slugs} slug(s), ${out.handles} handle queue(s); budget ${maxOps} subrequests after ${used}${out.more ? '; more next hour' : ''}`);
+    } catch (error) {
+      console.error('[doc-assets] purge failed:', error && error.message ? error.message : String(error));
+    } finally {
+      counted.restore();
     }
   },
 
