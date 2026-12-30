@@ -210,7 +210,7 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
       for (const f of ['UniGB-UCS2-H.bcmap', 'GBK-EUC-H.bcmap', 'GB-EUC-H.bcmap', 'UniCNS-UCS2-H.bcmap', 'ETen-B5-H.bcmap', 'B5pc-H.bcmap', 'Adobe-GB1-UCS2.bcmap', 'Adobe-CNS1-UCS2.bcmap', 'Adobe-Japan1-UCS2.bcmap', 'Adobe-Korea1-UCS2.bcmap', 'UniJIS-UCS2-H.bcmap', 'UniKS-UCS2-H.bcmap']) {
         assert.ok(bundled.includes(f), f);
       }
-      assert.ok(!bundled.includes('Adobe-Japan1-0.bcmap') && bundled.length < 80, `${bundled.length} files`);
+      assert.ok(!bundled.includes('Adobe-Japan1-0.bcmap') && !bundled.some((f) => /^Uni(GB|CNS)-UTF/.test(f)) && bundled.length < 60, `${bundled.length} files`);
     });
     for (const enc of ['UniGB-UCS2-H', 'GBK-EUC-H']) {
       await t(`${enc} (non-embedded STSong-Light): 中文文档 is in the text layer, no notice`, async () => {

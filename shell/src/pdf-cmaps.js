@@ -8,16 +8,17 @@
 // for that CMap: the runtime serves .js/.css/.woff2 (server/runtime-assets.js),
 // never a raw .bcmap, and nothing is fetched from another origin. The set:
 // every Simplified and Traditional Chinese CMap (and the vertical variants,
-// which chain to them), plus the Japanese and Korean UCS-2 ones. A PDF that
+// which chain to them) except the UTF-8/16/32 Unicode ones (rare in PDFs,
+// and the largest: Worker size), plus the Japanese and Korean UCS-2 ones. A PDF that
 // asks for one outside it fails that font, and the import says some text
 // could not be read.
 const FILES = import.meta.glob([
-  '../../node_modules/pdfjs-dist/cmaps/UniGB-*.bcmap',
+  '../../node_modules/pdfjs-dist/cmaps/UniGB-UCS2-*.bcmap',
   '../../node_modules/pdfjs-dist/cmaps/GBK*.bcmap',
   '../../node_modules/pdfjs-dist/cmaps/GB-*.bcmap',
   '../../node_modules/pdfjs-dist/cmaps/GBpc-*.bcmap',
   '../../node_modules/pdfjs-dist/cmaps/GBT*.bcmap',
-  '../../node_modules/pdfjs-dist/cmaps/UniCNS-*.bcmap',
+  '../../node_modules/pdfjs-dist/cmaps/UniCNS-UCS2-*.bcmap',
   '../../node_modules/pdfjs-dist/cmaps/ETen*.bcmap',
   '../../node_modules/pdfjs-dist/cmaps/ETHK-*.bcmap',
   '../../node_modules/pdfjs-dist/cmaps/HKscs-*.bcmap',
