@@ -1783,7 +1783,10 @@ async function purgeExpiredTrash(env, now = Date.now(), { limit = TRASH_PURGE_BA
   const later = (slug) => retry.has(slug) && Number(retry.get(slug).until) > now;
   const attempt = async (slug, fn) => {
     try {
-      await fn();
+      // A purge that answers ok: false (the slug reservation not released)
+      // is not finished either: its marker stays, and it waits like a throw.
+      const res = await fn();
+      if (res && res.ok === false) throw new Error(`not finished: ${res.error || res.status || 'refused'}`);
       if (retry.has(slug)) await env.META.delete(TRASH_RETRY_PREFIX + slug).catch(() => {});
       return true;
     } catch (error) {
@@ -12343,6 +12346,10 @@ const ACCOUNT_DELETE_MS = ACCOUNT_DELETE_DAYS * 24 * 60 * 60 * 1000;
 // its steps (a run or two, usually), 40% is kept for it and the sweep reads
 // ~110 an hour.
 const ACCOUNT_CRON_BUDGET = 400;
+// What the cron's deleted-account part may really make, whatever its units
+// say (bookkeeping is never refused): the Trash purge and the doc-asset
+// cleanup after it keep the rest of the run.
+const ACCOUNT_CRON_SUBREQUESTS = 450;
 // The request that starts a deletion runs what fits in this (it has no Trash
 // purge beside it); the cron finishes the rest, a budget at a time.
 const ACCOUNT_REQUEST_BUDGET = 600;
@@ -13087,6 +13094,11 @@ async function deletedAuthorsIn(env, list, hashes, before, cache) {
 // page, and a count would step over as many unread docs. A state saved with
 // only an offset (before `after`) starts its page again: re-reading a few
 // docs costs little, skipping one leaves a deleted user's name on it.
+// The KV cursor is opaque: nothing here reads what it encodes. It is kept
+// only to reach the page `after` is on (a list of a few thousand docs is
+// several pages), and keys up to `after` are skipped whatever page it
+// returns, so a cursor that starts a page early costs a re-read, never a
+// skip. The cursor is saved only once its page is read to the end.
 async function loadAccountSweep(env) {
   const fresh = { cursor: null, after: null, scanned: 0, lap_start: 0 };
   try {
@@ -13305,7 +13317,16 @@ async function purgeDeletedAccounts(env, now = Date.now(), { used = null, maxOps
       // The window is over: the stash goes now, whatever the sweep. The
       // personal docs go with Trash, on the same clock.
       if (rec.state !== 'deleted' || Date.parse(rec.purge_at || '') > now) return;
-      for (const name of await listKeyNames(env, accountStashPrefix(a.id))) { budget.spend(1); await env.META.delete(name); }
+      // A key a call, within the budget (and its reserve): a large stash
+      // takes several runs, each picking up what the last left (the list
+      // finds only the keys still there); the state changes once it is empty.
+      const stash = await listKeyNames(env, accountStashPrefix(a.id));
+      budget.need(1 + Math.floor(stash.length / 1000));
+      for (const name of stash) {
+        if (!room(1)) throw new AccountJobStop('budget');
+        budget.need(1);
+        await env.META.delete(name);
+      }
       for (const team of rec.teams_deleted || []) {
         budget.spend(6);
         for (const key of [teamFoldersKey(team.id), teamCheckoutKey(team.id)]) await env.META.delete(key).catch(() => {});
@@ -38459,7 +38480,8 @@ const tdocHandlers = {
     // Every binding call this run makes is counted (an invocation allows
     // 1,000 subrequests), and each part is held to its share: deleted
     // accounts first, to their own budget (ACCOUNT_CRON_BUDGET, so the
-    // sweep keeps its pace however full Trash is), the MCP uploads to 40,
+    // sweep keeps its pace however full Trash is) and at most
+    // ACCOUNT_CRON_SUBREQUESTS real calls, the MCP uploads to 40,
     // the Trash purge to TRASH_CRON_SUBREQUESTS or what is left, and the
     // doc-asset cleanup, last, to the rest (at least DOC_ASSET_CRON_MIN).
     const counted = countBindingCalls(rawEnv);
@@ -38468,7 +38490,7 @@ const tdocHandlers = {
     // Deleted accounts whose window is over: comments anonymized, the rest
     // erased (see purgeDeletedAccounts), a bounded batch per run.
     try {
-      const out = await purgeDeletedAccounts(env, now, { used: counted.count, maxOps: Math.max(0, left() - DOC_ASSET_CRON_MIN) });
+      const out = await purgeDeletedAccounts(env, now, { used: counted.count, maxOps: Math.max(0, Math.min(ACCOUNT_CRON_SUBREQUESTS, left() - DOC_ASSET_CRON_MIN)) });
       if (out.purged.length || out.anonymized.length) console.log(`[account-delete] purged ${out.purged.length} account(s), anonymized comments on ${out.anonymized.length} doc(s)`);
     } catch (error) {
       console.error('[account-delete] purge failed:', error && error.message ? error.message : String(error));

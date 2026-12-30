@@ -4,6 +4,8 @@
 //     anonymized, every invite dropped);
 //   - one Trash doc whose purge always fails is set back, and the rest of
 //     Trash is purged around it;
+//   - so is one whose purge answers ok: false (the slug not released);
+//   - a deleted account's large stash goes over several runs, each in budget;
 //   - a backlog that outlasts its purge time is logged as a warning;
 //   - the test KV lists like Workers KV (sorted, paged, cursor).
 //
@@ -164,6 +166,66 @@ const pad = (i) => String(i).padStart(2, '0');
     assert(!warnings.some((w) => /\[trash\] backlog/.test(w)), `warned too early: ${warnings.join('\n')}`);
     await cron(Date.now() + 31 * DAY);
     assert(warnings.some((w) => /\[trash\] backlog: \d+ expired doc\(s\) waiting; the oldest is \d+h past its purge time/.test(w)), `no warning: ${warnings.join('\n')}`);
+  });
+
+  await t('a Trash purge that answers ok: false (slug not released) is set back like a throw, and finished later', async () => {
+    const { env, call, publish, cron } = harness();
+    const alice = await issue(worker, env, 'alice');
+    await publish(alice, 'held');
+    await call('/api/doc?slug=held', { method: 'DELETE', token: alice.token });
+    const get = env.COMMENTS.get.bind(env.COMMENTS);
+    env.COMMENTS.get = (id) => {
+      const stub = get(id);
+      const f = stub.fetch.bind(stub);
+      stub.fetch = async (u, init) => {
+        if (String(u).includes('/owner') && init && String(init.body).includes('release_owner')) return Response.json({ ok: false, status: 503, error: 'forced' });
+        return f(u, init);
+      };
+      return stub;
+    };
+    const at = Date.now() + 31 * DAY;
+    await cron(at);
+    const retry = env.META.metadata.get('trashretry:held');
+    assert(retry && retry.fails === 1, `no backoff: ${JSON.stringify(retry)}`);
+    assert([...env.META.map.keys()].some((k) => k.startsWith('trashidx:') && k.endsWith(':held')), 'marker dropped before the purge finished');
+    env.COMMENTS.get = get;
+    await cron(at + 2 * 3600 * 1000);
+    assert(!env.META.map.has('trashretry:held'), 'retry key kept after the purge finished');
+    assert(![...env.META.map.keys()].some((k) => k.startsWith('trashidx:') && k.endsWith(':held')), 'marker left');
+  });
+
+  await t('a deleted account with a large stash drops it over several runs, each inside the budget', async () => {
+    const { env, call, cron } = harness();
+    await issue(worker, env, 'alice');
+    const dora = await issue(worker, env, 'dora');
+    assert((await call('/api/me/account/delete', { method: 'POST', cookie: dora.cookie, headers: SAME, body: { confirm: 'dora' } })).status === 200);
+    const recKey = [...env.META.map.keys()].find((k) => k.startsWith('account-deleted:'));
+    const id = recKey.slice('account-deleted:'.length);
+    for (let i = 0; i < 1500; i++) await env.META.put(`account-deleted-stash:${id}:k${String(i).padStart(4, '0')}`, 'x');
+    let calls = 0;
+    for (const m of ['get', 'getWithMetadata', 'put', 'delete', 'list']) {
+      const o = env.META[m];
+      env.META[m] = function (...a) { calls += 1; return o.apply(this, a); };
+    }
+    for (const m of ['get', 'put', 'delete', 'list', 'head']) {
+      const o = env.DOCS[m];
+      if (typeof o === 'function') env.DOCS[m] = function (...a) { calls += 1; return o.apply(this, a); };
+    }
+    const nsGet = env.COMMENTS.get.bind(env.COMMENTS);
+    env.COMMENTS.get = (x) => { const stub = nsGet(x); const f = stub.fetch.bind(stub); stub.fetch = (...a) => { calls += 1; return f(...a); }; return stub; };
+    const stashLeft = () => [...env.META.map.keys()].filter((k) => k.startsWith(`account-deleted-stash:${id}:`)).length;
+    const perRun = [];
+    for (let r = 0; r < 10 && stashLeft(); r++) {
+      calls = 0;
+      await cron(Date.now() + 31 * DAY + r * 3600 * 1000);
+      perRun.push(calls);
+    }
+    log(`    stash of 1,500 keys: subrequests per run ${perRun.join(', ')}`);
+    assert(stashLeft() === 0, `stash left: ${stashLeft()}`);
+    assert(perRun.length >= 3, `dropped in ${perRun.length} run(s)`);
+    assert(Math.max(...perRun) <= 600, `a run made ${Math.max(...perRun)} subrequests`);
+    const rec = JSON.parse(env.META.map.get(recKey) || '{"state":"gone"}');
+    assert(rec.state !== 'deleted', `still waiting to purge: ${rec.state}`);
   });
 
   console.error = realError;
