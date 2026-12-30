@@ -214,6 +214,25 @@ export function duplicateDocument(slug, version) {
   });
 }
 
+// A doc's stored images (worker "doc assets": the page images of a PDF doc).
+// `docAssetsInfo` says whether this server keeps them at all (a server
+// without the store answers 404 or available: false, and the PDF import
+// inlines its pages instead); `uploadDocAsset` stores one image under the
+// doc and answers { url, file, bytes, existed }: `url` is what the HTML names.
+export async function docAssetsInfo() {
+  try {
+    const info = await request('/api/doc/asset');
+    return info && info.available === true ? info : null;
+  } catch { return null; }
+}
+export function uploadDocAsset(slug, blob) {
+  return request(`/api/doc/asset?slug=${encodeURIComponent(slug)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': blob.type || 'image/jpeg' },
+    body: blob,
+  });
+}
+
 export function saveDocumentVersion(slug, baseVersion, html, { keepalive = false } = {}) {
   // The slug rides in the query too: the server checks the edit right
   // before it reads a body that may be a multi-megabyte sheet.

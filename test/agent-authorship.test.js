@@ -25,7 +25,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   console.log('agent authorship at write time');
   const mod = await loadWorker();
   const worker = mod.default;
-  const env = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev' });
+  // A server key, so doc image uploads (PUT /api/doc/asset) are on.
+  const env = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev', TDOC_EMAIL_ALIAS_SECRET: 'agent-authorship-asset-key' });
   const call = async (path, opts) => {
     const r = await worker.fetch(req(path, opts), env, {});
     const text = await r.text();
@@ -77,6 +78,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const mine = async (who, slug) => (await call(`/api/docs/${slug}/my-agent`, { cookie: who.cookie })).body;
   const agentReply = (token, slug, parent, status) => call('/api/agent/reply', { method: 'POST', token, body: { slug, parent_id: parent, text: 'done', status } });
   const teamTarget = (await mine(bob, 'agent-doc')).team_agents[0];
+  // A doc image upload is refused wherever a publish would be.
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 0xff, 0xd9]);
+  const putAsset = async (token, slug) => {
+    const r = await worker.fetch(new Request(`https://tdoc.dev/api/doc/asset?slug=${slug}`, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${token}` }, body: jpeg }), env, {});
+    const text = await r.text();
+    let body = null; try { body = JSON.parse(text); } catch {}
+    return { status: r.status, body, text };
+  };
 
   // ---- the bypasses (each passed on main) ----
   await t("a member's own agent cannot publish over a team doc somebody else's agent wrote", async () => {
@@ -86,6 +95,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const c = await comment(bob, 'julies-doc', 'fix it');
     const rep = await agentReply(bob.token, 'julies-doc', c, 'applied');
     assert(rep.status === 403 && rep.body.error === 'agent_not_author_editor', `mark applied: ${rep.status} ${rep.text}`);
+    const img = await putAsset(bob.token, 'julies-doc');
+    assert(img.status === 403 && img.body.error === 'agent_not_author_editor', `doc image upload: ${img.status} ${img.text}`);
     const answer = await agentReply(bob.token, 'julies-doc', c, 'answered');
     assert(answer.status === 200, `an answer is still fine: ${answer.status} ${answer.text}`);
   });
@@ -104,6 +115,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(sent.status === 200 && sent.body.ask, sent.text);
     const up = await upload(agentToken, 'agent-doc');
     assert(up.status === 403 && up.body.error === 'answer_only_run', `upload before ack: ${up.status} ${up.text}`);
+    const img = await putAsset(agentToken, 'agent-doc');
+    assert(img.status === 403 && img.body.error === 'answer_only_run', `doc image upload before ack: ${img.status} ${img.text}`);
     // The answer itself lands, and lifts the lock.
     const ans = await call('/api/agent/ask-reply', { method: 'POST', token: agentToken, body: { slug: 'agent-doc', ask_id: sent.body.ask.ask_id, text: 'because invoices' } });
     assert(ans.status === 200, ans.text);

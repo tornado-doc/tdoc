@@ -93,5 +93,24 @@ t('strict pairs: the tool and the CLI call the same one endpoint and hold no log
   }
 });
 
+// Known gaps: a capability the CLI has and its MCP counterpart does not yet,
+// each with why. When the tool catches up the entry fails, so it is removed.
+const GAPS = [
+  {
+    route: '/api/doc/asset',
+    cli: 'bin/lib/doc-assets.mjs',
+    tool: 'create_upload',
+    why: "doc images stored beside the doc (PDF page images, tdoc-publish of a tdoc-new --from-pdf doc). create_upload still inlines a doc's images as data: URIs within the 2 MB version; storing them through this route is a follow-up.",
+  },
+];
+t('known gaps are real, and each says why', () => {
+  for (const g of GAPS) {
+    assert(g.why, `${g.route}: no reason`);
+    assert(isRoute(g.route), `${g.route} is not a worker route`);
+    assert(fs.readFileSync(path.join(root, g.cli), 'utf8').includes(g.route), `${g.cli} does not call ${g.route}`);
+    assert(!blocks[g.tool].includes(g.route), `${g.tool} now calls ${g.route}: remove the gap`);
+  }
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

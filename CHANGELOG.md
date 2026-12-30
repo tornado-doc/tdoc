@@ -8,6 +8,27 @@ file and `.claude-plugin/plugin.json`.
 
 ### Added
 
+- **PDF page images stored beside the doc (PDF phase 2, step 3).** A doc made
+  from a PDF no longer inlines its pages: each page is a JPEG stored with the
+  doc in the existing R2 bucket (`PUT /api/doc/asset`, named in the HTML as
+  `/d/<slug>/assets/<sha256>.jpg`), so the 2 MB version holds only the words.
+  `tdoc-new --from-pdf` takes up to 300 pages at up to 150 dpi (the files sit
+  in `v<n>/pdf-pages/` until `tdoc-publish` stores them; `--inline-images`
+  keeps the old inlined form), and the browser import does the same when the
+  server stores images. An image is readable exactly when its doc is (the
+  doc's own gate on every request: link sharing, sign-in, invites, teams,
+  Trash, deleted accounts); the sandboxed doc frame reads them with a
+  per-reader key the frame response adds, which only opens that doc and is
+  never stored (every save strips keys, for any doc). An upload is its
+  uploader's own until a version names it: only committed images are served,
+  and someone else's uploads to a slug never count against its doc. Older
+  versions keep their images; a duplicate gets its own copies (counted
+  against the duplicating account); purging the doc deletes them. Limits:
+  4 MB a file, 1000 files and 250 MB a doc, 1500 uploads an hour an account;
+  uploads no version names are deleted after a day by the hourly cron. On a
+  server that does not store images, `tdoc-publish` inlines the pages instead
+  (up to 50), with a notice.
+
 - **Import a PDF in the browser (dev mode, flag `pdfImport`).** New › Doc ›
   Import a PDF, or a PDF dropped on My docs, makes the same doc as
   `tdoc-new --from-pdf` without poppler or a terminal: pdf.js (loaded only

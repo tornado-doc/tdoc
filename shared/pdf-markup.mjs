@@ -26,6 +26,31 @@ export const RENDER_STEPS = [
   { dpi: 60, quality: 42 },
 ];
 
+// With the page images stored beside the doc (worker "doc assets": PUT
+// /api/doc/asset, the HTML naming /d/<slug>/assets/<sha256>.jpg), the 2 MB
+// version holds only the words, so a doc takes more pages and sharper
+// images. MAX_PAGES and RENDER_STEPS above stay the rule for inlined images
+// (a server without the store). The worker's own limits: STORE_FILE_MAX a
+// file, 1000 files and 250 MB a doc; one import keeps to STORE_MAX_BYTES so
+// a second import into the same doc still fits.
+export const MAX_PAGES_STORED = 300;
+export const STORE_RENDER_STEPS = [
+  { dpi: 150, quality: 75 },
+  { dpi: 120, quality: 70 },
+  { dpi: 96, quality: 62 },
+  { dpi: 72, quality: 55 },
+];
+export const STORE_FILE_MAX = 4 * 1024 * 1024;
+export const STORE_MAX_BYTES = 100 * 1024 * 1024;
+// What one page's image may weigh when `count` pages share STORE_MAX_BYTES:
+// a page over it is drawn again a step lower (the last step is kept).
+export function storePageBudget(count) {
+  return Math.min(STORE_FILE_MAX, Math.floor(STORE_MAX_BYTES / Math.max(1, Number(count) || 1)));
+}
+// A stored page image's path is as long as this one; the words-only HTML is
+// measured with it before anything is drawn or uploaded.
+export const STORED_PATH_SAMPLE = `/d/${'s'.repeat(64)}/assets/${'0'.repeat(64)}.jpg`;
+
 export class PdfImportError extends Error {
   constructor(message, code) { super(message); this.name = 'PdfImportError'; this.code = code || 'import_failed'; }
 }
@@ -66,8 +91,10 @@ const finite = (n, d = 0) => (Number.isFinite(n) ? n : d);
 // absolutely placed span followed by a <br> (so a selection and the frame's
 // text model see a line break between lines), sized from the line's box in
 // units of the page's width so it scales with the image. `imageUri` is a
-// data: URI the caller made (a JPEG); it is written as an attribute value.
-export function pageSection(n, page, imageUri) {
+// data: URI the caller made (a JPEG), or the path of the page's stored image;
+// it is written as an attribute value. `lazy`: the image loads as the reader
+// scrolls to it (stored images; a 300-page doc does not fetch 300 at once).
+export function pageSection(n, page, imageUri, { lazy = false } = {}) {
   const W = finite(page.width) > 0 ? page.width : 612;
   const H = finite(page.height) > 0 ? page.height : 792;
   const lines = page.lines.map((l) => {
@@ -84,7 +111,7 @@ export function pageSection(n, page, imageUri) {
   // The id is what a comment on the whole page (the section's hover pill, or
   // a box drawn on it) is anchored by; the server reads the page from it.
   return `<section id="pdf-page-${n}" class="tdoc-pdf-page" data-tdoc-pdf-page="${n}" style="aspect-ratio:${Math.round(W * 100) / 100}/${Math.round(H * 100) / 100}">\n`
-    + `<img src="${escapeHtml(imageUri)}" alt="Page ${n}" width="${Math.round(W)}" height="${Math.round(H)}">\n`
+    + `<img src="${escapeHtml(imageUri)}" alt="Page ${n}"${lazy ? ' loading="lazy" decoding="async"' : ''} width="${Math.round(W)}" height="${Math.round(H)}">\n`
     + `<div class="tdoc-pdf-text">\n${lines.join('\n')}\n</div>\n</section>`;
 }
 

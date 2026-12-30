@@ -8,6 +8,13 @@
 // and phone widths. Real worker routes behind a local server, the built
 // runtimes, chromium. The PDF comes from poppler when it is installed;
 // without it the same markup is built from fixed word boxes.
+// With poppler, every case runs twice: on the doc with its page images
+// inlined, and on the doc with them stored beside it (doc assets, uploaded
+// through tdoc-publish's helper, read by the sandboxed frame with its key).
+// Then, stored images only: a private doc's pages load for its owner in the
+// opaque-origin frame (and a path without the key does not, the session
+// cookie staying home), not for another account or a stranger, and for
+// anyone once the doc is shared by link.
 // Run with: node test/pdf-docs-ui.test.js
 const assert = require('assert/strict');
 const fs = require('fs');
@@ -70,7 +77,12 @@ async function pdfDocHtml() {
   if (poppler) {
     const file = path.join(root, 'report.pdf');
     fs.writeFileSync(file, makePdf(PAGES));
-    return { html: pdf.convertPdf(file, { title: 'Report' }).html, poppler };
+    // The stored form: the pages as files (tdoc-new --from-pdf), stored per
+    // slug at upload time below.
+    const storedDir = path.join(root, 'stored-report');
+    fs.mkdirSync(storedDir, { recursive: true });
+    const storedHtml = pdf.convertPdf(file, { title: 'Report', assetsDir: path.join(storedDir, 'pdf-pages') }).html;
+    return { html: pdf.convertPdf(file, { title: 'Report' }).html, poppler, storedHtml, storedDir };
   }
   // The boxes make-pdf's lines get from pdftotext: 20 pt title, 12 pt lines.
   const svg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792"><rect width="612" height="792" fill="#fff"/></svg>')}`;
@@ -85,7 +97,7 @@ async function pdfDocHtml() {
   console.log('PDF docs in a browser: select words on a page, comment, read the page back');
   const mod = await loadWorker();
   const worker = mod.default;
-  const env = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev' });
+  const env = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev', TDOC_EMAIL_ALIAS_SECRET: 'pdf-docs-ui-asset-key' });
   const call = async (p, o = {}) => {
     const r = await worker.fetch(new Request(`${TDOC}${p}`, { method: o.method || 'GET', headers: { ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}), ...(o.cookie ? { cookie: o.cookie, origin: TDOC } : {}), 'Content-Type': 'application/json' }, body: o.body ? JSON.stringify(o.body) : undefined }), env, {});
     let body = null; try { body = await r.json(); } catch {} return { status: r.status, body };
@@ -94,10 +106,18 @@ async function pdfDocHtml() {
   await env.META.put(`session:${sid}`, JSON.stringify({ login: 'julie', name: 'julie', email: 'julie@tdoc.test', avatar_url: '', created: new Date().toISOString() }));
   const cookie = `tdoc_sid=${sid}`;
   const token = (await call('/api/hosted/token', { method: 'POST', cookie, body: { label: 'julie' } })).body.token;
-  const { html, poppler } = await pdfDocHtml();
-  if (!poppler) console.log('  (poppler not installed: markup built from fixed word boxes)');
-  const upload = async (slug) => {
-    const r = await call('/api/upload', { method: 'POST', token, body: { slug, version: 1, html, meta: { title: 'Report' } } });
+  const { html, poppler, storedHtml, storedDir } = await pdfDocHtml();
+  if (!poppler) console.log('  (poppler not installed: markup built from fixed word boxes; SKIP the stored-image runs)');
+  const assetsHelper = await import(path.join(ROOT, 'bin/lib/doc-assets.mjs'));
+  let mode = 'inline';
+  const upload = async (slug, access) => {
+    let doc = html;
+    if (mode === 'stored') {
+      const fetchImpl = async (url, init = {}) => worker.fetch(new Request(url, init), env, { waitUntil() {} });
+      doc = (await assetsHelper.storePageImages({ base: TDOC, token, slug, html: storedHtml, dir: storedDir, fetchImpl })).html;
+      assert.ok(/\/assets\/[0-9a-f]{64}\.jpg/.test(doc) && !doc.includes('src="data:image'), 'stored page images');
+    }
+    const r = await call('/api/upload', { method: 'POST', token, body: { slug, version: 1, html: doc, meta: { title: 'Report', ...(access ? { access } : {}) } } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
   };
   const allComments = async (slug) => (await call(`/api/comments?slug=${slug}&version=all`, { token })).body;
@@ -115,10 +135,13 @@ async function pdfDocHtml() {
   let failed = 0;
   const t = async (name, fn) => { try { await fn(); console.log(`  ✓ ${name}`); } catch (error) { failed++; console.log(`  ✗ ${name}\n    ${String(error.message).split('\n').slice(0, 8).join('\n    ')}`); } };
   const chromium = await pw.chromium.launch({ headless: true });
+  const shot0 = async (page, name) => { if (SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(SHOTS, `pdf-${name}.png`) }); } };
   let n = 0;
 
-  for (const width of [1280, 390]) {
-    const tag = `chromium-${width}`;
+  for (const run of (poppler ? ['inline', 'stored'] : ['inline']).flatMap((m) => [1280, 390].map((w) => [m, w]))) {
+    const [runMode, width] = run;
+    mode = runMode;
+    const tag = `chromium-${width}${mode === 'stored' ? '-stored' : ''}`;
     const phone = width < 700;
     const open = async () => {
       const ctx = await chromium.newContext(phone ? { viewport: { width, height: 844 }, hasTouch: true } : { viewport: { width, height: 900 } });
@@ -133,7 +156,10 @@ async function pdfDocHtml() {
       await page.goto(`${base}/d/${slug}`);
       await page.frameLocator('iframe').locator('.tdoc-pdf-page').first().waitFor({ timeout: 15000 });
       await page.waitForFunction(() => document.body.dataset.tdocReady === '1');
-      return page.frames().find((f) => /\/frame/.test(f.url()));
+      const frame = page.frames().find((f) => /\/frame/.test(f.url()));
+      // Stored: the first page's image really loads in the sandboxed frame.
+      if (mode === 'stored') await frame.waitForFunction(() => { const i = document.querySelector('#pdf-page-1 img'); return i && i.complete && i.naturalWidth > 0; }, null, { timeout: 10000 });
+      return frame;
     };
     // Where some words of one text line sit, in page coordinates.
     const wordsBox = async (page, frame, lineText, from, to) => {
@@ -390,6 +416,59 @@ async function pdfDocHtml() {
         await ctx.close();
       });
     }
+  }
+
+  if (poppler) {
+    mode = 'stored';
+    const imgState = (frame) => frame.evaluate(async () => {
+      const imgs = [...document.querySelectorAll('.tdoc-pdf-page img')];
+      for (const i of imgs) { i.loading = 'eager'; }
+      await Promise.all(imgs.map((i) => (i.complete ? null : new Promise((r) => { i.onload = r; i.onerror = r; }))));
+      return imgs.map((i) => ({ src: i.getAttribute('src'), w: i.naturalWidth }));
+    });
+    await t('stored page images, private doc: they load for the owner in the opaque frame by key; a path without the key does not', async () => {
+      await upload('pdf-private', { visibility: 'private', allowed_users: [] });
+      const ctx = await chromium.newContext({ viewport: { width: 1280, height: 900 } });
+      await ctx.addCookies([{ name: 'tdoc_sid', value: sid, url: base }]);
+      const page = await ctx.newPage();
+      await page.goto(`${base}/d/pdf-private`);
+      await page.frameLocator('iframe').locator('.tdoc-pdf-page').first().waitFor({ timeout: 15000 });
+      const frame = page.frames().find((f) => /\/frame/.test(f.url()));
+      const imgs = await imgState(frame);
+      assert.equal(imgs.length, 2);
+      assert.ok(imgs.every((i) => /\?k=/.test(i.src) && i.w === Math.ceil(612 * 150 / 72)), JSON.stringify(imgs));
+      // The premise of the key: from the sandboxed frame, the same path with
+      // no key fails (the SameSite=Lax session cookie is not sent).
+      const bare = await frame.evaluate(async (src) => new Promise((resolve) => { const i = new Image(); i.onload = () => resolve(i.naturalWidth); i.onerror = () => resolve(0); i.src = src.split('?')[0]; }), imgs[0].src);
+      assert.equal(bare, 0, 'an unkeyed path loads from the opaque frame');
+      // Top level, the owner's own cookie reads it (same origin).
+      assert.equal((await page.request.get(`${base}${imgs[0].src.split('?')[0]}`)).status(), 200);
+      await shot0(page, 'stored-private-owner');
+      await ctx.close();
+    });
+    await t('stored page images, private doc: no image for another account or a stranger; shared by link, a stranger sees the pages', async () => {
+      const path0 = (await env.DOCS.list({ prefix: 'doc-assets/pdf-private/' })).objects[0].key.split('/').pop();
+      const url = `${base}/d/pdf-private/assets/${path0}`;
+      const otherSid = 'b'.repeat(32);
+      await env.META.put(`session:${otherSid}`, JSON.stringify({ login: 'mallory', name: 'mallory', avatar_url: '', created: new Date().toISOString() }));
+      const other = await chromium.newContext();
+      await other.addCookies([{ name: 'tdoc_sid', value: otherSid, url: base }]);
+      assert.equal((await other.request.get(url)).status(), 403);
+      const stranger = await chromium.newContext();
+      assert.ok([401, 403].includes((await stranger.request.get(url)).status()));
+      const meta = JSON.parse(await env.META.get('meta:pdf-private'));
+      meta.access = { ...meta.access, visibility: 'unlisted', signin_required: false };
+      await env.META.put('meta:pdf-private', JSON.stringify(meta));
+      assert.equal((await stranger.request.get(url)).status(), 200);
+      const page = await stranger.newPage();
+      await page.goto(`${base}/d/pdf-private`);
+      await page.frameLocator('iframe').locator('.tdoc-pdf-page').first().waitFor({ timeout: 15000 });
+      const imgs = await imgState(page.frames().find((f) => /\/frame/.test(f.url())));
+      assert.ok(imgs.length === 2 && imgs.every((i) => i.w > 0), JSON.stringify(imgs));
+      await shot0(page, 'stored-link-stranger');
+      await other.close();
+      await stranger.close();
+    });
   }
 
   await chromium.close();

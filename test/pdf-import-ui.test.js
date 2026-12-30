@@ -122,20 +122,26 @@ function spanBoxes(html) {
       const slug = slugOf();
       const html = stored(slug);
       assert((html.match(/<section id="pdf-page-\d" class="tdoc-pdf-page" data-tdoc-pdf-page="\d"/g) || []).length === 3, 'three page sections');
-      assert((html.match(/<img src="data:image\/jpeg;base64,/g) || []).length === 3, 'three JPEG pages');
+      // The page images are stored beside the doc (the local twin of the
+      // worker's doc assets), named by path, loaded lazily; nothing inlined.
+      const paths = [...html.matchAll(/<img src="(\/d\/[^/]+\/assets\/([0-9a-f]{64})\.jpg)" alt="Page \d" loading="lazy" decoding="async"/g)];
+      assert(paths.length === 3 && !html.includes('src="data:image'), 'three stored JPEG pages');
+      for (const m of paths) assert(fs.existsSync(path.join(docs, slug, 'assets', `${m[2]}.jpg`)), `stored: ${m[1]}`);
       assert(html.includes('>Revenue grew 12% in the third quarter.</span><br>'), 'the words are in the doc');
       assert(html.includes('>Costs (fixed &amp; variable) were &lt;flat&gt;.</span><br>'), 'escaped');
       assert(/<html[^>]*data-tdoc-design="custom"/.test(html), 'custom design');
       const meta = metaOf(slug);
       assert(meta.versions.length === 1 && !meta.versions[0].blank, `the import replaced the blank scaffold: ${JSON.stringify(meta.versions)}`);
       assert(meta.title === 'report', `named after the file: ${meta.title}`);
-      // The page images decode at the top step (110 dpi of a 612 pt page).
+      // The page images load in the (opaque-origin) frame and decode at the
+      // stored top step (150 dpi of a 612 pt page).
       const frame = docFrame();
-      const img = await frame.evaluate(() => {
+      const img = await frame.evaluate(async () => {
         const el = document.querySelector('#pdf-page-1 img');
+        await el.decode();
         return { w: el.naturalWidth, h: el.naturalHeight, shown: el.getBoundingClientRect().width };
       });
-      assert(Math.abs(img.w - Math.ceil(612 * 110 / 72)) <= 1 && img.shown > 300, JSON.stringify(img));
+      assert(Math.abs(img.w - Math.ceil(612 * 150 / 72)) <= 1 && img.shown > 300, JSON.stringify(img));
       // The words sit over the printed line: the span's box is where the
       // CLI (poppler) puts it.
       if (hasPoppler) {
@@ -219,8 +225,12 @@ function spanBoxes(html) {
       assert(cmapRequests.some((u) => /UniGB-UCS2-H/.test(u)) && cmapRequests.some((u) => /Adobe-GB1-UCS2/.test(u)), `CMaps fetched: ${cmapRequests}`);
       assert(metaOf(slugOf()).title === '中文', 'named after the file');
       // The page image has the characters too: the top of the page is not blank.
-      const inked = await docFrame().evaluate(async () => {
-        const img = document.querySelector('#pdf-page-1 img');
+      // Read on the page's own origin (in the opaque frame the stored image
+      // is cross-origin and would taint the canvas).
+      const src = await docFrame().evaluate(() => document.querySelector('#pdf-page-1 img').getAttribute('src'));
+      const inked = await page.evaluate(async (url) => {
+        const img = new Image();
+        img.src = url;
         await img.decode();
         const c = document.createElement('canvas');
         c.width = img.naturalWidth; c.height = img.naturalHeight;
@@ -232,7 +242,7 @@ function spanBoxes(html) {
         let dark = 0;
         for (let i = 0; i < d.length; i += 4) if (d[i] < 128) dark++;
         return dark;
-      });
+      }, src);
       assert(inked > 200, `the characters are drawn on the page image (${inked} dark pixels)`);
       assert(!csp.length, `no CSP violation: ${csp.join(' | ')}`);
       await shot(page, 'pdf-doc-cjk-desktop');

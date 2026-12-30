@@ -149,11 +149,15 @@ To share a PDF for comments, convert it; do not retype it or describe it:
 so readers comment on the PDF's own text, and `get_comments` / `tdoc-pull`
 give the page (`[PDF page N]`, `anchor_page`) with the quote. It needs
 poppler (`pdftoppm`, `pdftotext`: `brew install poppler` or
-`apt-get install poppler-utils`). Limits: 50 pages per doc, and one version
-holds 2 MB with the page images inlined, so the resolution steps down to fit
-and a PDF that cannot fit is refused with the `--pages` range to use (about
-10 dense pages at full sharpness, about 40 at the lowest); publish a long
-PDF as several docs. Readers can also drag a box on a page (a chart, a
+`apt-get install poppler-utils`). The page images are files beside the
+version (`v1/pdf-pages/`); `tdoc-publish` stores them with the doc, readable
+exactly by whoever can read the doc, and the version holds only the words.
+Limits: 300 pages per doc at up to 150 dpi, 4 MB a page image, and the words
+of all pages must fit one 2 MB version (a PDF over that is refused with the
+`--pages` range to use); publish a longer PDF as several docs. On a server
+that does not store doc images, `tdoc-publish` inlines the pages instead (up
+to 50 pages) and says so; when they do not fit 2 MB it says to make the doc
+again with `--inline-images`, which steps the resolution down to fit. Readers can also drag a box on a page (a chart, a
 figure, a scan) to comment on that region: `get_comments` shows
 `[PDF page N, region x A–B%, y C–D% of the page]` and returns `pdf_region`
 (fractions of the page image, origin top-left). A scanned PDF with no text
