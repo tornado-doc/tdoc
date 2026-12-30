@@ -183,6 +183,12 @@ export const FLAGS = Object.freeze({
   // confirmed; without it (flag off, older clients, agents, the API) a
   // mention invites as before. graduate_by is added + 14: two weeks of use.
   confirmMentionInvite: Object.freeze({ label: 'Ask before a mention adds someone to a doc', owner: 'julie', added: '2026-11-26', default: false, preview: true, graduate_by: '2026-12-25' }),
+  // Import a PDF in the browser (PDF phase 2, step 2): New › Doc › Import a
+  // PDF, or a .pdf dropped on My docs, becomes the doc tdoc-new --from-pdf
+  // makes (page images with their words over them; shared/pdf-markup.mjs),
+  // read by pdf.js in the tab (shell/src/pdf-import.jsx, loaded only then).
+  // Off: a dropped PDF gets the sheet import's "not a spreadsheet" notice.
+  pdfImport: Object.freeze({ label: 'Import a PDF as a doc (New menu, drop on My docs)', owner: 'julie', added: '2026-12-29', default: false, preview: true, graduate_by: '2027-01-05' }),
 });
 
 const PREVIEW_HOST = /^pr-[1-9]\d*-tdoc-preview\./;

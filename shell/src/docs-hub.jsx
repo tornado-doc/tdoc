@@ -10,6 +10,7 @@ import { usePhone } from './hooks/use-phone.js';
 import { WriteWithAiDialog } from './write-with-ai.jsx';
 import { createBlankDeck } from './blank-deck.js';
 import { SheetDropHint, SheetFilePicker, SheetImportDialog, createBlankSheet, isSheetFileName, sheetErrorText, useSheetFileDrop } from './sheet-import.jsx';
+import { PdfFilePicker, PdfImportDialog, isPdfFile } from './pdf-import.jsx';
 import { DocList, DocRow, FolderRow, RowMenu, day, shareMenuItem } from './docs-hub/rows.jsx';
 import { OnboardingChecklist } from './docs-hub/onboarding-checklist.jsx';
 import { onboardingChecklistShown } from './docs-hub/row-meta.js';
@@ -771,14 +772,26 @@ export function DocsHub({ boot }) {
       return false;
     }
   }, [hub.notify]);
-  const dropSheet = useCallback((file) => {
-    if (!isSheetFileName(file.name)) {
-      hub.notify('Drop a .csv, .tsv or .xlsx file to import it as a sheet', true);
+  // PDF import (flagged): New › Doc › Import a PDF, or a .pdf dropped on My
+  // docs, becomes a doc of page images with their words (pdf-import.jsx).
+  const [pdfOn] = useState(() => isFeatureOn('pdfImport'));
+  const pdfPicker = useRef(null);
+  // One drop for both imports: a PDF to the PDF dialog, a spreadsheet to the
+  // sheet one, anything else a notice naming what a drop takes.
+  const dropFile = useCallback((file) => {
+    if (pdfOn && isPdfFile(file)) {
+      setModal({ type: 'import-pdf', file, start: false });
       return;
     }
-    setModal({ type: 'import-sheet', file, start: false });
-  }, [hub.notify]);
-  const draggingSheet = useSheetFileDrop({ enabled: sheetsOn && capabilities.create && view === 'docs' && !modal, onFile: dropSheet });
+    if (sheetsOn && isSheetFileName(file.name)) {
+      setModal({ type: 'import-sheet', file, start: false });
+      return;
+    }
+    hub.notify(pdfOn
+      ? (sheetsOn ? 'Drop a PDF to import it as a doc, or a .csv, .tsv or .xlsx file to import it as a sheet' : 'Drop a PDF to import it as a doc')
+      : 'Drop a .csv, .tsv or .xlsx file to import it as a sheet', true);
+  }, [hub.notify, pdfOn, sheetsOn]);
+  const draggingSheet = useSheetFileDrop({ enabled: (sheetsOn || pdfOn) && capabilities.create && view === 'docs' && !modal, onFile: dropFile });
   const textSearch = useTextSearch(fullTextSearch && view === 'docs' ? hub.query : '', team ? team.id : '');
   // With no title match, the empty notice waits for the text results and
   // only shows when they found nothing either.
@@ -1229,6 +1242,7 @@ export function DocsHub({ boot }) {
       onWriteWithAi={openWriteWithAi}
       onQuota={(quota) => setModal({ type: 'quota-bump', quota })}
       onImport={sheetsOn ? () => sheetPicker.current?.click() : null}
+      onImportPdf={pdfOn ? () => pdfPicker.current?.click() : null}
       onNewSheet={sheetsOn ? newSheet : null}
       onNewDeck={newDeck}
       onNewFolder={team
@@ -1614,6 +1628,7 @@ export function DocsHub({ boot }) {
                   onWriteWithAi={openWriteWithAi}
                   onQuota={(quota) => setModal({ type: 'quota-bump', quota })}
                   onImport={sheetsOn ? () => sheetPicker.current?.click() : null}
+                  onImportPdf={pdfOn ? () => pdfPicker.current?.click() : null}
                   onNewSheet={sheetsOn ? newSheet : null}
                   onNewDeck={newDeck}
                   onNewFolder={team
@@ -1891,9 +1906,13 @@ export function DocsHub({ boot }) {
         </HubDialog>
       ) : null}
       {sheetsOn ? <SheetFilePicker ref={sheetPicker} onFile={(file) => setModal({ type: 'import-sheet', file, start: true })} /> : null}
-      {draggingSheet ? <SheetDropHint /> : null}
+      {pdfOn ? <PdfFilePicker ref={pdfPicker} onFile={(file) => setModal({ type: 'import-pdf', file, start: true })} /> : null}
+      {draggingSheet ? <SheetDropHint pdf={pdfOn} sheets={sheetsOn} /> : null}
       {modal?.type === 'import-sheet' ? (
         <SheetImportDialog file={modal.file} start={modal.start} team={team ? team.id : ''} onClose={closeModal} />
+      ) : null}
+      {modal?.type === 'import-pdf' ? (
+        <PdfImportDialog file={modal.file} start={modal.start} team={team ? team.id : ''} onClose={closeModal} />
       ) : null}
       {modal?.type === 'quota-bump' ? (
         <QuotaBumpDialog

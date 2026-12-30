@@ -22,23 +22,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const MAX_PAGES = 50;
-// A hosted version holds 2 MB (worker hostedBaseUploadBytes); the reader
-// template bake adds its own bytes, so the pages get a little less.
-export const DEFAULT_MAX_BYTES = 1900 * 1024;
-// Resolution (dpi) and JPEG quality, best first. 110 dpi is a sharp page at
-// reading width; 60 dpi is still legible for a slide deck.
-export const RENDER_STEPS = [
-  { dpi: 110, quality: 72 },
-  { dpi: 96, quality: 62 },
-  { dpi: 84, quality: 55 },
-  { dpi: 72, quality: 48 },
-  { dpi: 60, quality: 42 },
-];
+import {
+  MAX_PAGES, DEFAULT_MAX_BYTES, RENDER_STEPS, PdfImportError, escapeHtml, textEms,
+  pageSection, PDF_CSS, documentHtml, textLayerWarnings, countWords,
+} from '../../shared/pdf-markup.mjs';
 
-export class PdfImportError extends Error {
-  constructor(message) { super(message); this.name = 'PdfImportError'; }
-}
+// The markup (and the limits) live in shared/pdf-markup.mjs, which the
+// browser's PDF import writes through too; re-exported for callers here.
+export { MAX_PAGES, DEFAULT_MAX_BYTES, RENDER_STEPS, PdfImportError, escapeHtml, textEms, pageSection, PDF_CSS, documentHtml };
 
 const POPPLER_HINT = 'it needs poppler: `brew install poppler` (macOS) or `apt-get install poppler-utils` (Linux)';
 
@@ -61,9 +52,6 @@ function decodeXml(s) {
     }
     return ENTITIES[e.toLowerCase()] ?? m;
   });
-}
-export function escapeHtml(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 // pdftotext -bbox-layout output -> [{ width, height, lines: [{ x0, y0, x1, y1, text }] }]
@@ -100,80 +88,6 @@ export function parsePageRange(spec, count) {
   return { first, last: Math.min(last, count) };
 }
 
-// About how wide `text` sets in Helvetica/Arial, in ems: a little over, so
-// a line sized from it fits its box and justification spreads it to the
-// PDF's width (white-space: pre would otherwise let it run past the box).
-export function textEms(text) {
-  let w = 0;
-  for (const ch of text) {
-    if (ch === ' ') w += 0.28;
-    else if (/[ilIjtf.,;:'!|()[\]]/.test(ch)) w += 0.3;
-    else if (/[mwMW]/.test(ch)) w += 0.86;
-    else if (/[A-Z0-9%&@#]/.test(ch)) w += 0.66;
-    else w += 0.54;
-  }
-  return w;
-}
-
-const pct = (n) => `${(Math.round(n * 1000) / 1000).toString()}%`;
-const cq = (n) => `${(Math.round(n * 1000) / 1000).toString()}cqw`;
-
-// One page's section. Each line of words is its own absolutely placed span
-// followed by a <br> (so a selection and the frame's text model see a line
-// break between lines), sized from the line's box in units of the page's
-// width so it scales with the image.
-export function pageSection(n, page, imageUri) {
-  const W = page.width || 612;
-  const H = page.height || 792;
-  const lines = page.lines.map((l) => {
-    const h = Math.max(1, l.y1 - l.y0);
-    const w = Math.max(1, l.x1 - l.x0);
-    // As tall as the line's box, unless that sets wider than the box.
-    const size = Math.min(h, w / Math.max(0.5, textEms(l.text)));
-    const style = `left:${pct((l.x0 / W) * 100)};top:${pct((l.y0 / H) * 100)};width:${pct((w / W) * 100)};height:${pct((h / H) * 100)};line-height:${cq((h / W) * 100)};font-size:${cq((size / W) * 100)}`;
-    // The <br> is the line break a selection's text and the frame's text
-    // model see between two lines: placed spans alone run their words
-    // together ("quarter.Costs").
-    return `<span style="${style}">${escapeHtml(l.text)}</span><br>`;
-  });
-  // The id is what a comment on the whole page (the section's hover pill, or
-  // a box drawn on it) is anchored by; the server reads the page from it.
-  return `<section id="pdf-page-${n}" class="tdoc-pdf-page" data-tdoc-pdf-page="${n}" style="aspect-ratio:${Math.round(W * 100) / 100}/${Math.round(H * 100) / 100}">\n`
-    + `<img src="${imageUri}" alt="Page ${n}" width="${Math.round(W)}" height="${Math.round(H)}">\n`
-    + `<div class="tdoc-pdf-text">\n${lines.join('\n')}\n</div>\n</section>`;
-}
-
-export const PDF_CSS = `
-html,body{margin:0;background:#f0f0ee}
-.tdoc-pdf{max-width:900px;margin:0 auto;padding:24px 16px 48px}
-.tdoc-pdf-page{position:relative;container-type:inline-size;margin:0 0 28px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18)}
-.tdoc-pdf-page::after{content:attr(data-tdoc-pdf-page);position:absolute;right:0;bottom:-21px;font:12px/1 system-ui,sans-serif;color:#6b6a66;user-select:none}
-.tdoc-pdf .tdoc-pdf-page>img{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;margin:0!important;padding:0;border:0;border-radius:0;box-shadow:none}
-.tdoc-pdf-text{position:absolute;inset:0;overflow:hidden;line-height:1}
-.tdoc-pdf-text>span{position:absolute;color:transparent;white-space:pre;font-family:Helvetica,Arial,sans-serif;text-align:justify;text-align-last:justify;cursor:text}
-.tdoc-pdf-text>span::selection{background:rgba(22,82,240,.28);color:transparent}
-`.trim();
-
-export function documentHtml(title, sections) {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>
-${PDF_CSS}
-</style>
-</head>
-<body>
-<main class="tdoc-pdf" data-tdoc-pdf="${sections.length}">
-${sections.join('\n')}
-</main>
-</body>
-</html>
-`;
-}
-
 function renderPages(file, range, step, dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -203,14 +117,8 @@ export function convertPdf(file, { title = '', pages: pageSpec = '', maxBytes = 
     throw new PdfImportError(`${path.basename(file)} has ${count} pages${pageSpec ? ' in that range' : ''}; one doc takes up to ${maxPages}. Publish part of it with --pages (e.g. --pages ${range.first}-${range.first + maxPages - 1}), and the rest as a second doc.`);
   }
   const chosen = layout.slice(range.first - 1, range.last);
-  const words = chosen.reduce((n, p) => n + p.lines.reduce((k, l) => k + l.text.split(' ').length, 0), 0);
-  const warnings = [];
-  if (!words) {
-    warnings.push('no text layer (a scanned PDF?): the pages publish as images, and comments can only be on a whole page image, not on its words. Run OCR first (e.g. `ocrmypdf in.pdf out.pdf`) to comment on the text.');
-  } else {
-    const blank = chosen.map((p, i) => (p.lines.length ? 0 : range.first + i)).filter(Boolean);
-    if (blank.length) warnings.push(`no text on page${blank.length === 1 ? '' : 's'} ${blank.join(', ')}: comments there can only be on the page image.`);
-  }
+  const words = countWords(chosen);
+  const warnings = textLayerWarnings(chosen, range.first);
 
   const docTitle = title || path.basename(file).replace(/\.pdf$/i, '');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tdoc-pdf-'));
