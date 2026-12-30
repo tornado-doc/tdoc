@@ -129,6 +129,8 @@ const OFFLINE = [
   'trash.test.js',              // Delete moves to Trash: gone on every path, restore, 30-day purge, folders, permissions
   'account-delete.test.js',     // Settings -> Delete account: blockers, browser-only, sessions/tokens end, fresh re-signup, 30-day purge, operator restore
   'trash-hardening.test.js',    // #815 review: resumable purge, restore quota, batched folder delete, bounded reads, write race, old CLIs, --forever
+  'trash-cron-budget.test.js',  // the hourly cron inside 1,000 subrequests: 100 expired docs purged over runs, oldest first, each run under 900; deleted accounts and MCP uploads held to what is left; a run cut off mid-doc finished by the next
+  'cron-resilience.test.js',    // the account sweep resumes after the last doc it read (erased docs never make it skip one), a Trash doc that always fails is set back and the rest purged, a lasting backlog warns, the test KV lists like Workers KV (sorted, paged)
   'mention-directory.test.js',  // @ offers doc people, teammates, recent contacts first
   'publish-attribution.test.js', // author name + per-version publisher come from the credential
   'operator-fallback.test.js',  // TDOC_OWNER owns only ownerless docs, not email accounts' docs

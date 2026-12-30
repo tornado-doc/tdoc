@@ -491,17 +491,23 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
       const d = await worker.fetch(req(`/api/doc?slug=${slug}`, { method: 'DELETE', cookie: tara.cookie, headers: O }), env3, {});
       assert.equal(d.status, 200);
     }
+    // More lapsed markers than one run's budget can clear: the cleanup logs it.
+    const old = new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString().slice(0, 13).replace(/[-T]/g, '');
+    for (let i = 0; i < 1500; i++) env3.DOCS.map.set(`doc-asset-pending/${old}/burst-${String(i).padStart(4, '0')}`, '');
     const logs = [];
     const log = console.log;
     console.log = (...a) => { logs.push(a.join(' ')); };
     try { await worker.scheduled({ scheduledTime: Date.now() + 31 * 24 * 3600 * 1000 }, env3); } finally { console.log = log; }
-    assert.ok(logs.some((l) => /\[trash\] purged 40 doc/.test(l)), logs.join('\n'));
+    // The Trash purge stops at its own share of the run (450 subrequests),
+    // between docs; the rest of the 40 wait for the next hour.
+    assert.ok(logs.some((l) => /\[trash\] purged \d+ doc.*more next hour/.test(l)), logs.join('\n'));
     const line = logs.find((l) => /\[doc-assets\].*budget/.test(l)) || '';
     const m = /budget (\d+) subrequests after (\d+)/.exec(line);
     assert.ok(m, `budget line: ${logs.join('\n')}`);
     const [budget, used] = [Number(m[1]), Number(m[2])];
-    console.log(`    (Trash purge of 40 docs: ${used} subrequests; doc-asset budget ${budget})`);
-    assert.ok(used > 400, `a full Trash batch is heavy (${used})`);
+    console.log(`    (Trash purge, 40 docs waiting: ${used} subrequests this run; doc-asset budget ${budget})`);
+    assert.ok(used > 300 && used <= 450 + 40, `the Trash purge takes its share and no more (${used})`);
+    assert.ok(budget >= 100, `the doc assets keep a budget (${budget})`);
     assert.equal(budget, Math.max(0, Math.min(600, 1000 - 100 - used)));
   });
 
