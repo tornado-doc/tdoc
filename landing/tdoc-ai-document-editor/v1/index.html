@@ -69,7 +69,7 @@ body { background:#fff; }
 <p><code>tdoc-new --slug &lt;slug&gt; --from-pdf &lt;file.pdf&gt; --publish</code></p>
 <p>Each page shows as an image with the PDF&#8217;s own words laid over it as selectable text, so reviewers highlight and comment on the real sentences. The agent gets each comment with its page number. The conversion runs on your computer with poppler (<code>pdftoppm</code> and <code>pdftotext</code>).</p>
 <ul>
-  <li>Up to 50 pages, and 2 MB per version: the resolution steps down to fit, and a PDF too big for one doc is refused with the <code>--pages</code> range to use. Publish the rest as a second doc.</li>
+  <li>Up to 300 pages at up to 150 dpi. The page images are stored with the doc, readable by exactly the people who can read it, and the words of all pages fit in 2 MB per version; a PDF too big for one doc is refused with the <code>--pages</code> range to use. Publish the rest as a second doc.</li>
   <li>A scanned PDF with no text layer publishes as images, with comments on whole pages. Run OCR first to comment on its words.</li>
   <li>For a revised PDF, convert it again as the next version of the same doc.</li>
 </ul>

@@ -68,6 +68,8 @@ class FakeKV {
 class FakeR2 {
   constructor() {
     this.map = new Map();
+    // When each key was last written, as R2's list() reports it (`uploaded`).
+    this.uploaded = new Map();
     this.throwList = false;
     this.putCalls = 0;
   }
@@ -78,8 +80,15 @@ class FakeR2 {
     const cond = opts && opts.onlyIf;
     const ifNoneMatch = cond && (typeof cond.get === 'function' ? cond.get('If-None-Match') : cond.etagDoesNotMatch);
     if (ifNoneMatch === '*' && this.map.has(k)) return null;
-    this.map.set(k, v instanceof Uint8Array ? new Uint8Array(v) : String(v));
+    // etagMatches: write only over exactly the bytes that etag names.
+    if (cond && typeof cond.etagMatches === 'string' && (!this.map.has(k) || this.etagOf(k) !== cond.etagMatches)) return null;
+    this.map.set(k, v instanceof Uint8Array ? new Uint8Array(v) : (v instanceof ArrayBuffer ? new Uint8Array(v.slice(0)) : String(v)));
+    this.uploaded.set(k, new Date());
     return { key: k };
+  }
+  etagOf(k) {
+    const v = this.map.get(k);
+    return require('crypto').createHash('md5').update(typeof v === 'string' ? v : Buffer.from(v)).digest('hex');
   }
   // `range` as R2 takes it: the shell page reads only the head of a doc.
   async get(k, opts) {
@@ -91,6 +100,7 @@ class FakeR2 {
       text: async () => typeof v === 'string' ? v : new TextDecoder().decode(v),
       arrayBuffer: async () => typeof v === 'string' ? new TextEncoder().encode(v).buffer : v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength),
       size: this.map.get(k).length,
+      etag: this.etagOf(k),
     };
   }
   async head(k) {
@@ -102,12 +112,15 @@ class FakeR2 {
   async delete(k) {
     const keys = Array.isArray(k) ? k : [k];
     if (keys.length > 1000) throw new Error('R2 delete takes at most 1000 keys');
-    for (const key of keys) this.map.delete(key);
+    for (const key of keys) { this.map.delete(key); this.uploaded.delete(key); }
   }
   async list({ prefix = '' } = {}) {
     if (this.throwList) throw new Error('forced R2 list failure');
     return {
-      objects: [...this.map.keys()].filter(k => k.startsWith(prefix)).map(key => ({ key })),
+      objects: [...this.map.keys()].filter(k => k.startsWith(prefix)).map(key => {
+        const v = this.map.get(key);
+        return { key, size: typeof v === 'string' ? Buffer.byteLength(v) : v.byteLength, uploaded: this.uploaded.get(key) || new Date(0) };
+      }),
       truncated: false,
     };
   }

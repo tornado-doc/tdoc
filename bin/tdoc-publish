@@ -1699,6 +1699,22 @@ upload_version() {
   local v="$1"
   local html_path="$DOC_DIR/v${v}/index.html"
   [ -f "$html_path" ] || { echo "  (v$v missing — skipping)"; return; }
+  # A PDF made by tdoc-new --from-pdf names its page images as files beside
+  # the version (pdf-pages/p-<n>.jpg): store them with the doc first, and
+  # publish the HTML naming them where the server keeps them. The local file
+  # is left as it is.
+  local assets_html=""
+  if grep -q 'pdf-pages/p-' "$html_path" 2>/dev/null && [ -d "$DOC_DIR/v${v}/pdf-pages" ]; then
+    assets_html="$(mktemp "$TDOC_TMP/assets.XXXXXX")"
+    local assets_out
+    if ! assets_out="$(TDOC_ASSET_TOKEN="$TOKEN" node "$(cd "$(dirname "$0")" && pwd)/lib/doc-assets.mjs" --base "$UPLOAD_BASE" --slug "$SLUG" --html "$html_path" --out "$assets_html")"; then
+      rm -f "$assets_html"
+      echo "[tdoc] v$v not uploaded: its page images were not stored." >&2
+      return 1
+    fi
+    [ -n "$assets_out" ] && echo "[tdoc] v$v: $assets_out"
+    html_path="$assets_html"
+  fi
   # Include locally-authored comments so they reach the worker (#11). The
   # worker merges them NON-DESTRUCTIVELY by id (never overwrites published
   # comments) and the merge is idempotent, so sending them on each version
@@ -1745,8 +1761,9 @@ upload_version() {
     -H "Authorization: Bearer $TOKEN" ${RAFT_AGENT_HDR[@]+"${RAFT_AGENT_HDR[@]}"} \
     -H "X-Tdoc-Client: $TDOC_CLIENT_VERSION" \
     -H "Content-Type: application/json" \
-    --data-binary @"$payload_file")" || { rm -f "$payload_file"; echo "[tdoc] v$v upload: network error/timeout" >&2; return 1; }
+    --data-binary @"$payload_file")" || { rm -f "$payload_file" ${assets_html:+"$assets_html"}; echo "[tdoc] v$v upload: network error/timeout" >&2; return 1; }
   rm -f "$payload_file"
+  [ -n "$assets_html" ] && rm -f "$assets_html"
   local ok
   ok="$(printf '%s' "$resp" | json_get ok)"; ok="${ok:-false}"
   _sz="$(printf '%s' "$resp" | json_get size)"

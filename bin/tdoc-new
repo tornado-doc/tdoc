@@ -34,12 +34,18 @@
 #     OR a PDF, each page shown as an image with its words selectable over
 #     it, so readers comment on the PDF's text (needs poppler: pdftoppm and
 #     pdftotext):
-#   --from-pdf <path>          up to 50 pages, inlined into one version of at
-#                              most 2 MB (resolution steps down to fit; a PDF
-#                              that cannot fit is refused). A scanned PDF with
-#                              no text layer publishes as images only.
+#   --from-pdf <path>          up to 300 pages at up to 150 dpi: each page is a
+#                              JPEG beside the version (v<n>/pdf-pages/), and
+#                              tdoc-publish stores them with the doc (doc
+#                              images, gated like the doc), so the version
+#                              holds only the words. A scanned PDF with no
+#                              text layer publishes as images only.
 #   --pages <A-B>              with --from-pdf: publish only these pages.
 #                              --title defaults to the file name.
+#   --inline-images            with --from-pdf: inline the pages into the HTML
+#                              instead (a server without doc images): up to 50
+#                              pages in one version of at most 2 MB, the
+#                              resolution stepping down to fit.
 #
 # Optional:
 #   --prompt "<one-line>"      prompt-of-record stored in meta.json (defaults
@@ -97,6 +103,8 @@ FROM_SHEET=""
 FROM_KIND=""
 FROM_PDF=""
 PDF_PAGES=""
+PDF_INLINE=0
+PDF_ASSETS=""
 WIDGETS_DIR=""
 PREVIEW_FILE=""
 PROMPT=""
@@ -127,6 +135,7 @@ while [ $# -gt 0 ]; do
       FROM_KIND="${1#--from-}"; FROM_SHEET="${2:-}"; [ -n "$FROM_SHEET" ] || die "$1 needs a file"; shift 2 ;;
     --from-pdf)   FROM_PDF="${2:-}"; [ -n "$FROM_PDF" ] || die "--from-pdf needs a file"; shift 2 ;;
     --pages)      PDF_PAGES="${2:-}"; [ -n "$PDF_PAGES" ] || die "--pages needs a page range, e.g. 1-20"; shift 2 ;;
+    --inline-images) PDF_INLINE=1; shift ;;
     --widgets-dir) WIDGETS_DIR="${2:-}"; shift 2 ;;
     --preview-file) PREVIEW_FILE="${2:-}"; shift 2 ;;
     --prompt)     PROMPT="${2:-}"; shift 2 ;;
@@ -196,7 +205,13 @@ if [ -n "$FROM_PDF" ]; then
   PDF_ARGS=(--title "$TITLE")
   if [ -n "$PDF_PAGES" ]; then PDF_ARGS+=(--pages "$PDF_PAGES"); fi
   if [ "$QUIET" = "1" ]; then PDF_ARGS+=(--quiet); fi
+  # The page images go beside the version (moved in below), unless inlined.
+  if [ "$PDF_INLINE" != "1" ]; then
+    PDF_ASSETS="$(mktemp -d "${TMPDIR:-/tmp}/tdoc-pdf-pages.XXXXXX" 2>/dev/null || mktemp -d /tmp/tdoc-pdf-pages.XXXXXX)"
+    PDF_ARGS+=(--assets-dir "$PDF_ASSETS")
+  fi
   if ! node "$(cd "$(dirname "$0")" && pwd)/lib/pdf-to-html.mjs" "${PDF_ARGS[@]}" "$FROM_PDF" > "$SHEET_HTML"; then
+    [ -n "$PDF_ASSETS" ] && rm -rf "$PDF_ASSETS"
     exit 1
   fi
   HTML_FILE="$SHEET_HTML"
@@ -204,6 +219,8 @@ if [ -n "$FROM_PDF" ]; then
   if [ "$STYLE" = "default" ]; then CUSTOM_TEMPLATE=1; fi
 elif [ -n "$PDF_PAGES" ]; then
   die "--pages goes with --from-pdf"
+elif [ "$PDF_INLINE" = "1" ]; then
+  die "--inline-images goes with --from-pdf"
 fi
 
 [ -n "$SLUG" ]  || die "--slug required"
@@ -302,6 +319,12 @@ if [ "$HTML_STDIN" = "1" ]; then
   cat > "$STAGE_HTML"
 else
   cp "$HTML_FILE" "$STAGE_HTML" || die "could not read --html-file '$HTML_FILE'"
+fi
+
+# --from-pdf: the page images, named in the HTML as pdf-pages/p-<n>.jpg.
+if [ -n "$PDF_ASSETS" ]; then
+  mv "$PDF_ASSETS" "$STAGE_DIR/v$VERSION_N/pdf-pages" || die "could not stage the PDF's page images"
+  PDF_ASSETS=""
 fi
 
 if [ -n "$WIDGETS_DIR" ]; then

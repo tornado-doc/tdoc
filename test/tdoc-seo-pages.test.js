@@ -138,7 +138,7 @@ const metaContent = (html, key) => {
     const tdocNew = fs.readFileSync(path.join(root, 'bin', 'tdoc-new'), 'utf8');
     assert(html.includes('--from-pdf') && /--from-pdf\)/.test(tdocNew), 'tdoc-new --from-pdf missing from the page or the CLI');
     assert(html.includes('--pages') && /--pages\)/.test(tdocNew), '--pages');
-    assert(/up to 50 pages/.test(tdocNew) && /Up to 50 pages/.test(html), 'PDF page limit out of step with tdoc-new');
+    assert(/up to 300 pages/.test(tdocNew) && /Up to 300 pages/.test(html), 'PDF page limit out of step with tdoc-new');
     assert(/most 2 MB/.test(tdocNew) && /2 MB per version/.test(html), 'PDF size limit out of step with tdoc-new');
     // Stable ids on every block are behind a dev flag (stableBlockIdsAllowed);
     // the page may only claim them for charts, images, tables and sections.

@@ -1,0 +1,343 @@
+// PDF page images stored beside the doc (doc assets, PDF phase 2 step 3):
+// PUT /api/doc/asset stores an image under the doc, the HTML names it as
+// /d/<slug>/assets/<sha256>.<ext>, and GET of that path is gated exactly like
+// the doc (enforceDocAccess), by cookie / token, or by the key the /frame
+// response gives each of the doc's own asset paths (the frame is sandboxed to
+// an opaque origin, so the session cookie does not ride along).
+//   - access: a private doc's image is unreadable logged out, by another
+//     account, with a key minted for another doc, after its reader logs out,
+//     after a guest is removed, and once the doc is in Trash; readable by its
+//     owner, by an invited guest through the frame key, and by anyone once
+//     the doc is shared by link;
+//   - versions: v1 keeps its images after a v2 without them; a duplicate gets
+//     its own copies; purging the doc deletes them;
+//   - commits: an HTML naming an image never uploaded is refused; a key in
+//     a saved path is stripped; the browser save takes a cookie upload;
+//   - limits: type, bytes, size per file, files per doc; pending uploads no
+//     version names are purged by the cron after a day, committed ones kept;
+//   - no server key: the store says it is unavailable (clients inline);
+//   - CLI: tdoc-new --from-pdf writes the pages beside the version (up to
+//     300, lazy, 150 dpi), --inline-images keeps the old inlined doc, and
+//     tdoc-publish's helper (bin/lib/doc-assets.mjs) stores them through the
+//     real routes, skips the ones already there, and names them in the HTML.
+//     The poppler cases say SKIP without poppler.
+// Run with: node test/pdf-assets.test.js
+const assert = require('assert/strict');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { spawnSync, execFileSync } = require('child_process');
+const { root } = require('./helpers/temp-dirs');
+const { makePdf } = require('./helpers/make-pdf');
+const { loadWorker, makeEnv, issue, req } = require('./helpers/worker-harness');
+
+const ROOT = path.join(__dirname, '..');
+const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v'], { stdio: 'ignore' }).error);
+
+(async () => {
+  let failed = 0;
+  const t = async (name, fn) => { try { await fn(); console.log(`  ✓ ${name}`); } catch (error) { failed++; console.log(`  ✗ ${name}\n    ${String(error.stack || error.message).split('\n').slice(0, 8).join('\n    ')}`); } };
+
+  const mod = await loadWorker();
+  const worker = mod.default;
+  const env = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev', TDOC_EMAIL_ALIAS_SECRET: 'test-secret-for-doc-assets', TDOC_DOC_ASSET_VERDICT_MS: '0' });
+  const O = { Origin: 'https://tdoc.dev' };
+  const send = async (request) => {
+    const r = await worker.fetch(request, env, { waitUntil() {} });
+    const buf = Buffer.from(await r.arrayBuffer());
+    let body = null; try { body = JSON.parse(buf.toString('utf8')); } catch {}
+    return { status: r.status, body, text: buf.toString('utf8'), bytes: buf, headers: r.headers };
+  };
+  const call = (p, o = {}) => send(req(p, o));
+  const jpeg = (seed) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), crypto.createHash('sha256').update(String(seed)).digest(), Buffer.from([0xff, 0xd9])]);
+  const put = (slug, bytes, { token = '', cookie = '', type = 'image/jpeg', origin = '' } = {}) => send(new Request(`https://tdoc.dev/api/doc/asset?slug=${slug}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': type, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(cookie ? { Cookie: cookie } : {}), ...(origin ? { Origin: origin } : {}) },
+    body: bytes,
+  }));
+  const page = (n, src) => `<section id="pdf-page-${n}" class="tdoc-pdf-page" data-tdoc-pdf-page="${n}" style="aspect-ratio:612/792"><img src="${src}" alt="Page ${n}" loading="lazy" width="612" height="792"><div class="tdoc-pdf-text"><span style="left:10%;top:10%;width:40%;height:2%;line-height:2cqw;font-size:2cqw">Page ${n} words</span><br></div></section>`;
+  const doc = (...pages) => `<!doctype html><html data-tdoc-design="custom"><head><title>Report</title></head><body><main class="tdoc-pdf" data-tdoc-pdf="${pages.length}">${pages.join('\n')}</main></body></html>`;
+  const upload = (who, slug, version, html, extra = {}) => call('/api/upload', { method: 'POST', token: who.token, body: { slug, version, html, meta: { title: slug }, ...extra } });
+  const frame = (slug, v, cookie = '') => call(`/d/${slug}/v/${v}/frame`, { cookie, dest: 'iframe' });
+  const keyedPaths = (html) => [...html.matchAll(/\/d\/[a-z0-9-]+\/assets\/[0-9a-f]{64}\.jpg\?k=[A-Za-z0-9_-]+/g)].map((m) => m[0]);
+  const getAsset = (path, o = {}) => call(path, o);
+
+  const julie = await issue(worker, env, 'julie');
+  const bob = await issue(worker, env, 'bob');
+  const eve = await issue(worker, env, 'eve');
+
+  console.log('PDF page images: upload and commit');
+  let p1, p2;
+  await t('an account token uploads pages for a slug no doc has yet; the same bytes again are the same file', async () => {
+    const a = await put('q3-report', jpeg(1), { token: julie.token });
+    assert.equal(a.status, 200, a.text);
+    assert.match(a.body.url, /^\/d\/q3-report\/assets\/[0-9a-f]{64}\.jpg$/);
+    assert.equal(a.body.existed, false);
+    p1 = a.body.url;
+    const again = await put('q3-report', jpeg(1), { token: julie.token });
+    assert.equal(again.body.url, p1);
+    assert.equal(again.body.existed, true);
+    p2 = (await put('q3-report', jpeg(2), { token: julie.token })).body.url;
+    // Bytes of a slug no doc has are nobody's to read, the uploader's included.
+    assert.equal((await getAsset(p1, { token: julie.token })).status, 404);
+  });
+
+  await t('a version naming an image that was never uploaded is refused, and nothing is claimed', async () => {
+    const ghost = `/d/q3-report/assets/${'a'.repeat(64)}.jpg`;
+    const r = await upload(julie, 'q3-report', 1, doc(page(1, p1), page(2, ghost)), { meta: { title: 'Q3', access: { visibility: 'private', allowed_users: [] } } });
+    assert.equal(r.status, 409, r.text);
+    assert.equal(r.body.error, 'doc_assets_missing');
+    assert.equal(r.body.count, 1);
+    assert.equal(await env.META.get('meta:q3-report'), null);
+  });
+
+  await t('a private doc is published with its pages; a key in a path is not stored', async () => {
+    const r = await upload(julie, 'q3-report', 1, doc(page(1, `${p1}?k=stale-key-from-a-frame`), page(2, p2)), { meta: { title: 'Q3', access: { visibility: 'private', allowed_users: [] } } });
+    assert.equal(r.status, 200, r.text);
+    const stored = env.DOCS.map.get('docs/q3-report/v1/index.html');
+    assert.ok(stored.includes(`src="${p1}"`) && !stored.includes('?k='), 'key stripped');
+    // Committed: no pending marks left.
+    assert.equal([...env.DOCS.map.keys()].filter((k) => k.startsWith('doc-asset-pending/q3-report/')).length, 0);
+  });
+
+  console.log('PDF page images: access');
+  let julieKey;
+  await t('the owner reads them by token and through the frame key; logged out, nothing', async () => {
+    const owner = await getAsset(p1, { token: julie.token });
+    assert.equal(owner.status, 200, owner.text);
+    assert.equal(owner.headers.get('content-type'), 'image/jpeg');
+    assert.deepEqual(owner.bytes, jpeg(1));
+    assert.match(owner.headers.get('cache-control'), /^private/);
+    assert.equal(owner.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok([401, 403].includes((await getAsset(p1)).status), 'anonymous refused');
+    const f = await frame('q3-report', 1, julie.cookie);
+    assert.equal(f.status, 200, f.text.slice(0, 200));
+    const paths = keyedPaths(f.text);
+    assert.equal(paths.length, 2, 'both page images keyed');
+    julieKey = paths[0];
+    assert.ok(julieKey.startsWith(`${p1}?k=`));
+    // The frame's image request carries no cookie: the key is enough.
+    const viaKey = await getAsset(julieKey);
+    assert.equal(viaKey.status, 200, viaKey.text);
+    assert.deepEqual(viaKey.bytes, jpeg(1));
+    // The same reader in the same window gets the same key (browser cache).
+    assert.deepEqual(keyedPaths((await frame('q3-report', 1, julie.cookie)).text), paths);
+  });
+
+  await t('another account: no frame, no image (its own cookie, a forged key, or a key for its own doc)', async () => {
+    assert.equal((await frame('q3-report', 1, eve.cookie)).status, 403);
+    assert.equal((await getAsset(p1, { cookie: eve.cookie })).status, 403);
+    assert.equal((await getAsset(p1, { token: eve.token })).status, 403);
+    const k = julieKey.split('?k=')[1];
+    const forged = k.slice(0, -4) + (k.endsWith('AAAA') ? 'BBBB' : 'AAAA');
+    assert.ok([401, 403].includes((await getAsset(`${p1}?k=${forged}`)).status));
+    // Eve's own doc, with its own image: her key for it opens nothing of Julie's.
+    const mine = (await put('eve-notes', jpeg(9), { token: eve.token })).body.url;
+    assert.equal((await upload(eve, 'eve-notes', 1, doc(page(1, mine)), { meta: { title: 'E', access: { visibility: 'private', allowed_users: [] } } })).status, 200);
+    const eveKey = keyedPaths((await frame('eve-notes', 1, eve.cookie)).text)[0].split('?k=')[1];
+    assert.equal((await getAsset(`/d/eve-notes/assets/${mine.split('/').pop()}?k=${eveKey}`)).status, 200);
+    assert.ok([401, 403].includes((await getAsset(`${p1}?k=${eveKey}`)).status), 'a key names its doc');
+  });
+
+  await t('an invited guest reads through the frame key until the invite is removed', async () => {
+    const r = await upload(julie, 'q3-report', 2, doc(page(1, p1), page(2, p2)), { access_patch: { allowed_users_add: ['bob'] } });
+    assert.equal(r.status, 200, r.text);
+    const f = await frame('q3-report', 2, bob.cookie);
+    assert.equal(f.status, 200, f.text.slice(0, 200));
+    const bobKey = keyedPaths(f.text)[0];
+    assert.equal((await getAsset(bobKey)).status, 200);
+    const meta = JSON.parse(await env.META.get('meta:q3-report'));
+    meta.access.allowed_users = [];
+    await env.META.put('meta:q3-report', JSON.stringify(meta));
+    assert.ok([401, 403].includes((await getAsset(bobKey)).status), 'removed guest refused at once');
+  });
+
+  await t('logging out ends the key; shared by link, anyone reads the images without one', async () => {
+    const sid = /tdoc_sid=([a-f0-9]+)/.exec(julie.cookie)[1];
+    const saved = await env.META.get(`session:${sid}`);
+    await env.META.delete(`session:${sid}`);
+    assert.ok([401, 403].includes((await getAsset(julieKey)).status), 'session gone, key dead');
+    await env.META.put(`session:${sid}`, saved);
+    assert.equal((await getAsset(julieKey)).status, 200);
+    const meta = JSON.parse(await env.META.get('meta:q3-report'));
+    meta.access.visibility = 'unlisted';
+    meta.access.signin_required = false;
+    await env.META.put('meta:q3-report', JSON.stringify(meta));
+    assert.equal((await getAsset(p1)).status, 200, 'link-shared doc: image readable logged out');
+    meta.access.visibility = 'private';
+    await env.META.put('meta:q3-report', JSON.stringify(meta));
+    assert.ok([401, 403].includes((await getAsset(p1)).status), 'private again');
+  });
+
+  console.log('PDF page images: versions, copies, Trash');
+  await t('v1 keeps its images after a v2 that shows none; the export names them by full URL with a key', async () => {
+    assert.equal((await upload(julie, 'q3-report', 3, doc('<p>text only</p>'))).status, 200);
+    const f = await frame('q3-report', 1, julie.cookie);
+    const paths = keyedPaths(f.text);
+    assert.equal(paths.length, 2);
+    assert.equal((await getAsset(paths[1])).status, 200);
+    const exp = await call('/d/q3-report/v/1/export', { cookie: julie.cookie });
+    assert.equal(exp.status, 200);
+    assert.match(exp.text, /src="https:\/\/tdoc\.dev\/d\/q3-report\/assets\/[0-9a-f]{64}\.jpg\?k=/);
+  });
+
+  await t('a duplicate gets its own copies of the images its version shows', async () => {
+    const r = await call('/api/doc/duplicate', { method: 'POST', cookie: julie.cookie, headers: O, body: { slug: 'q3-report', version: 1 } });
+    assert.equal(r.status, 200, r.text);
+    const copy = r.body.slug;
+    const html = env.DOCS.map.get(`docs/${copy}/v1/index.html`);
+    assert.ok(html.includes(`/d/${copy}/assets/`) && !html.includes('/d/q3-report/assets/'), 'paths name the copy');
+    assert.ok(env.DOCS.map.has(`doc-assets/${copy}/${p1.split('/').pop()}`));
+    assert.equal((await getAsset(`/d/${copy}/assets/${p1.split('/').pop()}`, { cookie: julie.cookie, token: julie.token })).status, 200);
+  });
+
+  await t('in Trash the images are gone with the doc; purging deletes them', async () => {
+    const del = await call('/api/doc?slug=q3-report', { method: 'DELETE', cookie: julie.cookie, headers: O });
+    assert.equal(del.status, 200, del.text);
+    assert.equal((await getAsset(julieKey)).status, 404);
+    assert.equal((await getAsset(p1, { token: julie.token })).status, 404);
+    await worker.scheduled({ scheduledTime: Date.now() + 31 * 24 * 3600 * 1000 }, env);
+    assert.equal([...env.DOCS.map.keys()].filter((k) => k.startsWith('doc-assets/q3-report/')).length, 0);
+  });
+
+  console.log('PDF page images: browser upload, limits, cleanup');
+  await t('the browser editor uploads with its session from tdoc.dev only, and saves a version naming it', async () => {
+    const created = await call('/api/doc/create', { method: 'POST', cookie: bob.cookie, headers: O, body: {} });
+    assert.equal(created.status, 200, created.text);
+    const slug = created.body.slug;
+    assert.equal((await put(slug, jpeg(5), { cookie: bob.cookie })).status, 403, 'no Origin: refused');
+    assert.equal((await put(slug, jpeg(5), { cookie: bob.cookie, origin: 'https://evil.example' })).status, 403);
+    assert.ok([401, 403].includes((await put(slug, jpeg(5), { cookie: eve.cookie, origin: 'https://tdoc.dev' })).status), 'not her doc');
+    const up = await put(slug, jpeg(5), { cookie: bob.cookie, origin: 'https://tdoc.dev' });
+    assert.equal(up.status, 200, up.text);
+    const saved = await call(`/api/doc/versions?slug=${slug}`, { method: 'POST', cookie: bob.cookie, headers: O, body: { slug, baseVersion: 1, html: doc(page(1, `${up.body.url}?k=from-the-frame`)) } });
+    assert.equal(saved.status, 200, saved.text);
+    const html = env.DOCS.map.get(`docs/${slug}/v${saved.body.version}/index.html`);
+    assert.ok(html.includes(`src="${up.body.url}"`), 'saved without the key');
+    assert.equal(env.DOCS.map.has(`doc-asset-pending/${slug}/${up.body.file}`), false);
+  });
+
+  await t('refused: not an image, SVG, over 4 MB, a full doc; abandoned uploads purged after a day, committed kept', async () => {
+    assert.equal((await put('limits-doc', Buffer.from('hello'), { token: julie.token })).status, 400);
+    assert.equal((await put('limits-doc', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), { token: julie.token, type: 'image/svg+xml' })).status, 415);
+    const big = Buffer.concat([jpeg(7), Buffer.alloc(4 * 1024 * 1024)]);
+    const tooBig = await put('limits-doc', big, { token: julie.token });
+    assert.equal(tooBig.status, 413);
+    assert.equal(tooBig.body.error, 'doc_asset_too_large');
+    for (let i = 0; i < 1000; i++) env.DOCS.map.set(`doc-assets/full-doc/${crypto.createHash('sha256').update(`f${i}`).digest('hex')}.jpg`, 'x');
+    const full = await put('full-doc', jpeg(8), { token: julie.token });
+    assert.equal(full.status, 413);
+    assert.equal(full.body.error, 'doc_assets_full');
+    assert.match(full.body.message, /up to 1000 images/);
+    for (const k of [...env.DOCS.map.keys()]) if (k.startsWith('doc-assets/full-doc/')) env.DOCS.map.delete(k);
+
+    const kept = (await put('cleanup-doc', jpeg(10), { token: julie.token })).body;
+    const dropped = (await put('cleanup-doc', jpeg(11), { token: julie.token })).body;
+    assert.equal((await upload(julie, 'cleanup-doc', 1, doc(page(1, kept.url)))).status, 200);
+    await worker.scheduled({ scheduledTime: Date.now() + 2 * 3600 * 1000 }, env);
+    assert.ok(env.DOCS.map.has(`doc-assets/cleanup-doc/${dropped.file}`), 'younger than a day: kept');
+    await worker.scheduled({ scheduledTime: Date.now() + 25 * 3600 * 1000 }, env);
+    assert.ok(env.DOCS.map.has(`doc-assets/cleanup-doc/${kept.file}`), 'committed: kept');
+    assert.equal(env.DOCS.map.has(`doc-assets/cleanup-doc/${dropped.file}`), false, 'abandoned: purged');
+    assert.equal(env.DOCS.map.has(`doc-asset-pending/cleanup-doc/${dropped.file}`), false);
+  });
+
+  await t('without a server key the store says it is unavailable', async () => {
+    const bare = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev' });
+    const who = await issue(worker, bare, 'zed');
+    const r = await worker.fetch(new Request('https://tdoc.dev/api/doc/asset?slug=zed-doc', { method: 'PUT', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${who.token}` }, body: jpeg(1) }), bare, {});
+    assert.equal(r.status, 503);
+    assert.equal((await r.json()).error, 'doc_assets_unavailable');
+  });
+
+  console.log('PDF page images: the CLI');
+  const M = await import(path.join(ROOT, 'shared/pdf-markup.mjs'));
+  const helper = await import(path.join(ROOT, 'bin/lib/doc-assets.mjs'));
+  await t('limits: 300 pages stored, a page\'s share of 100 MB, 4 MB a file; a stored page image loads lazily', async () => {
+    assert.equal(M.MAX_PAGES_STORED, 300);
+    assert.equal(M.storePageBudget(300), Math.floor(100 * 1024 * 1024 / 300));
+    assert.equal(M.storePageBudget(3), 4 * 1024 * 1024);
+    const lazy = M.pageSection(1, { width: 612, height: 792, lines: [] }, '/d/x/assets/a.jpg', { lazy: true });
+    assert.match(lazy, /<img src="\/d\/x\/assets\/a\.jpg" alt="Page 1" loading="lazy" decoding="async"/);
+    assert.ok(!/loading=/.test(M.pageSection(1, { width: 612, height: 792, lines: [] }, 'data:image/jpeg;base64,AA')), 'inlined pages unchanged');
+  });
+
+  if (!hasPoppler) {
+    console.log('  SKIP CLI conversion cases: poppler (pdftoppm, pdftotext) not installed');
+  } else {
+    const pdfFile = path.join(root, 'assets-report.pdf');
+    fs.writeFileSync(pdfFile, makePdf([['Quarterly report', 'Revenue grew 12% in the third quarter.'], [], ['Appendix', 'Revenue grew again.']]));
+    const tdocs = path.join(root, 'assets-tdocs');
+    const cliEnv = { ...process.env, TDOC_DIR: tdocs };
+    await t('tdoc-new --from-pdf: pages as files beside the version at 150 dpi, named pdf-pages/p-<n>.jpg; --inline-images inlines them', async () => {
+      const out = execFileSync(path.join(ROOT, 'bin/tdoc-new'), ['--slug', 'cli-report', '--from-pdf', pdfFile, '--no-server'], { env: cliEnv, stdio: 'pipe' });
+      const html = fs.readFileSync(path.join(tdocs, 'cli-report/v1/index.html'), 'utf8');
+      assert.deepEqual(helper.pageRefs(html), ['p-1.jpg', 'p-2.jpg', 'p-3.jpg']);
+      assert.ok(!html.includes('src="data:image/'), 'no inlined image');
+      assert.equal((html.match(/loading="lazy"/g) || []).length, 3);
+      for (const n of [1, 2, 3]) {
+        const img = fs.readFileSync(path.join(tdocs, `cli-report/v1/pdf-pages/p-${n}.jpg`));
+        assert.deepEqual([...img.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+      }
+      // 612 pt at 150 dpi is 1275 px wide (the JPEG's SOF0 frame).
+      const img = fs.readFileSync(path.join(tdocs, 'cli-report/v1/pdf-pages/p-1.jpg'));
+      const sof = img.indexOf(Buffer.from([0xff, 0xc0]));
+      assert.equal(img.readUInt16BE(sof + 7), 1275);
+      execFileSync(path.join(ROOT, 'bin/tdoc-new'), ['--slug', 'cli-inline', '--from-pdf', pdfFile, '--inline-images', '--no-server', '--quiet'], { env: cliEnv, stdio: 'pipe' });
+      const inline = fs.readFileSync(path.join(tdocs, 'cli-inline/v1/index.html'), 'utf8');
+      assert.equal((inline.match(/src="data:image\/jpeg;base64,/g) || []).length, 3);
+      assert.equal(fs.existsSync(path.join(tdocs, 'cli-inline/v1/pdf-pages')), false);
+      const bad = spawnSync(path.join(ROOT, 'bin/tdoc-new'), ['--slug', 'x', '--html-file', pdfFile, '--inline-images', '--no-server'], { env: cliEnv });
+      assert.match(String(bad.stderr), /--inline-images goes with --from-pdf/);
+      void out;
+    });
+
+    await t('stored mode takes more than 50 pages; its words alone over the version cap are refused with --pages', async () => {
+      const many = path.join(root, 'many.pdf');
+      fs.writeFileSync(many, makePdf(Array.from({ length: 60 }, (_, i) => [`Page ${i + 1}`])));
+      const dir = path.join(root, 'many-pages');
+      const out = (await import(path.join(ROOT, 'bin/lib/pdf-to-html.mjs'))).convertPdf(many, { assetsDir: dir });
+      assert.equal(out.pages, 60);
+      assert.equal(fs.readdirSync(dir).length, 60);
+      const conv = await import(path.join(ROOT, 'bin/lib/pdf-to-html.mjs'));
+      assert.throws(() => conv.convertPdf(many, { assetsDir: dir, maxBytes: 20 * 1024 }), /more text than one doc holds.*--pages 1-\d+/);
+      assert.throws(() => conv.convertPdf(many, {}), /one doc takes up to 50/);
+    });
+
+    await t('tdoc-publish\'s helper stores the pages through the real routes, names them in the HTML, and sends none twice', async () => {
+      const fetchImpl = async (url, init = {}) => worker.fetch(new Request(url, init), env, { waitUntil() {} });
+      const htmlPath = path.join(tdocs, 'cli-report/v1/index.html');
+      const html = fs.readFileSync(htmlPath, 'utf8');
+      const first = await helper.storePageImages({ base: 'https://tdoc.dev', token: julie.token, slug: 'cli-report', html, dir: path.dirname(htmlPath), fetchImpl });
+      assert.equal(first.sent, 3);
+      assert.deepEqual(helper.pageRefs(first.html), []);
+      const paths = [...first.html.matchAll(/src="(\/d\/cli-report\/assets\/[0-9a-f]{64}\.jpg)"/g)].map((m) => m[1]);
+      assert.equal(paths.length, 3);
+      const pub = await upload(julie, 'cli-report', 1, first.html, { meta: { title: 'CLI', access: { visibility: 'private', allowed_users: [] } } });
+      assert.equal(pub.status, 200, pub.text);
+      const keyed = keyedPaths((await frame('cli-report', 1, julie.cookie)).text);
+      assert.equal(keyed.length, 3);
+      const img = await getAsset(keyed[0]);
+      assert.equal(img.status, 200);
+      assert.deepEqual(img.bytes, fs.readFileSync(path.join(tdocs, 'cli-report/v1/pdf-pages/p-1.jpg')));
+      assert.ok([401, 403].includes((await getAsset(paths[0])).status), 'private: not without the key');
+      // A republish: every page is already there, nothing is sent again.
+      const again = await helper.storePageImages({ base: 'https://tdoc.dev', token: julie.token, slug: 'cli-report', html, dir: path.dirname(htmlPath), fetchImpl });
+      assert.equal(again.sent, 0);
+      assert.equal(again.kept, 3);
+      assert.equal(again.html, first.html);
+      // Someone else's token cannot store pages for this doc.
+      await assert.rejects(helper.storePageImages({ base: 'https://tdoc.dev', token: eve.token, slug: 'cli-report', html: html.replace('p-1.jpg', 'p-1.jpg'), dir: path.dirname(htmlPath), fetchImpl: async (url, init = {}) => {
+        if (init.method === 'HEAD') return new Response(null, { status: 404 });
+        return fetchImpl(url, init);
+      } }), (e) => e.name === 'DocAssetError' && /not stored \((401|403)/.test(e.message));
+      // A server without the store: the way out is named.
+      const bare = makeEnv(mod.CommentsStore, { PUBLIC_HOST: 'tdoc.dev' });
+      await assert.rejects(helper.storePageImages({ base: 'https://tdoc.dev', token: julie.token, slug: 'cli-report', html, dir: path.dirname(htmlPath), fetchImpl: async (url, init = {}) => worker.fetch(new Request(url, init), bare, {}) }),
+        (e) => e.code === 'doc_assets_unavailable' && /--inline-images/.test(e.message));
+    });
+  }
+
+  if (failed) { console.log(`\n${failed} failed`); process.exit(1); }
+  console.log('\nPASS');
+})().catch((error) => { console.error(error); process.exit(1); });

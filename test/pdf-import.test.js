@@ -276,7 +276,79 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
         await assert.rejects(IMP.importPdfDocument(fileOf('r.pdf', makePdf([['one']])), '', { load: () => nodeLoad(), render: smallRender }),
           (e) => IMP.pdfErrorText(e) === 'This PDF is larger than a doc can be. Split it into smaller parts and import each.');
       } finally { globalThis.fetch = realFetch; }
-      assert.deepEqual(calls, ['POST /api/doc/create', 'POST /api/doc/versions', 'DELETE /api/doc']);
+      // A server without doc images (the 404 here): the pages are inlined, as before.
+      assert.deepEqual(calls, ['GET /api/doc/asset', 'POST /api/doc/create', 'POST /api/doc/versions', 'DELETE /api/doc']);
+    });
+
+    console.log('PDF import: page images stored beside the doc');
+    const blobRender = (bytesAt) => async (_page, step, asBlob) => {
+      assert.equal(asBlob, true, 'stored pages are drawn as Blobs');
+      return new Blob([new Uint8Array(bytesAt(step)).fill(0xff)], { type: 'image/jpeg' });
+    };
+    const threePages = makePdf([['Quarterly report', 'Revenue grew.'], [], ['Appendix']]);
+    const stubStorage = (log) => ({
+      available: async () => true,
+      open: async () => { log.push('open'); let n = 0; return async (blob) => { log.push(`up ${blob.size}`); n += 1; return `/d/d1/assets/${String(n).padStart(64, '0')}.jpg`; }; },
+    });
+    await t('stored: past 50 pages, at 150 dpi, each page uploaded and named by its path (lazy); the doc made only after the PDF was read', async () => {
+      const log = [];
+      const sixty = makePdf(Array.from({ length: 60 }, (_, i) => [`Page ${i + 1} words`]));
+      const out = await IMP.pdfFileToDocHtml(fileOf('sixty.pdf', sixty), { load: nodeLoad, render: blobRender(() => 5000), storage: stubStorage(log) });
+      assert.equal(out.stored, true);
+      assert.equal(out.pages, 60);
+      assert.equal(out.step.dpi, 150);
+      assert.equal(log[0], 'open');
+      assert.equal(log.filter((l) => l.startsWith('up ')).length, 60);
+      assert.equal((out.html.match(/<img src="\/d\/d1\/assets\/\d{64}\.jpg" alt="Page \d+" loading="lazy" decoding="async"/g) || []).length, 60);
+      assert.ok(!out.html.includes('data:image'), 'nothing inlined');
+      // Same markup otherwise: the sections, the words, the page numbers.
+      assert.deepEqual([...out.html.matchAll(/data-tdoc-pdf-page="(\d+)"/g)].slice(0, 3).map((m) => m[1]), ['1', '2', '3']);
+      // Inlined, the same PDF is too many pages.
+      await assert.rejects(IMP.pdfFileToDocHtml(fileOf('sixty.pdf', sixty), { load: nodeLoad, render: smallRender }), (e) => e.code === 'too_many_pages' && /up to 50/.test(e.message));
+    });
+    await t('stored: a page over its share of the budget is drawn again lower; words over the version cap refused before a doc is made', async () => {
+      const log = [];
+      const big = (step) => (step.dpi >= 120 ? 5 * 1024 * 1024 : 100 * 1024);
+      const out = await IMP.pdfFileToDocHtml(fileOf('r.pdf', threePages), { load: nodeLoad, render: blobRender(big), storage: stubStorage(log) });
+      assert.equal(out.step.dpi, 96);
+      assert.ok(out.warnings.some((w) => /96 dpi/.test(w)), out.warnings.join());
+      assert.ok(log.filter((l) => l.startsWith('up ')).every((l) => l === `up ${100 * 1024}`));
+      const none = [];
+      await assert.rejects(IMP.pdfFileToDocHtml(fileOf('r.pdf', threePages), { load: nodeLoad, render: blobRender(() => 10), storage: stubStorage(none), maxBytes: 1500 }),
+        (e) => e.code === 'too_large' && /more text than one doc holds/.test(e.message));
+      assert.deepEqual(none, [], 'no doc made, nothing uploaded');
+    });
+    await t('stored: the publish uploads each page to the new doc with its session; a refused upload trashes the doc', async () => {
+      const realFetch = globalThis.fetch;
+      const run = async (assetStatus) => {
+        const calls = [];
+        globalThis.fetch = async (url, options = {}) => {
+          calls.push(`${options.method || 'GET'} ${String(url).split('?')[0]}`);
+          const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
+          const u = String(url);
+          if (u === '/api/doc/asset') return json(200, { ok: true, available: true });
+          if (u.startsWith('/api/doc/create')) return json(200, { ok: true, slug: 'd1', version: 1, url: '/d/d1/v/1?edit=1' });
+          if (u.startsWith('/api/doc/asset?slug=d1')) {
+            assert.equal(options.headers['Content-Type'], 'image/jpeg');
+            return assetStatus === 200 ? json(200, { ok: true, url: `/d/d1/assets/${'1'.repeat(64)}.jpg` }) : json(assetStatus, { error: 'doc_assets_full', message: 'This doc already stores 1000 images.' });
+          }
+          if (u.startsWith('/api/doc/versions')) return json(200, { ok: true, version: 1, url: '/d/d1/v/1' });
+          if (u.startsWith('/api/doc/title')) return json(200, { ok: true });
+          if (u.startsWith('/api/doc?')) return json(200, { ok: true });
+          return json(404, {});
+        };
+        try {
+          const out = await IMP.importPdfDocument(fileOf('r.pdf', threePages), '', { load: () => nodeLoad(), render: blobRender(() => 100) });
+          return { calls, out };
+        } catch (error) { return { calls, error }; } finally { globalThis.fetch = realFetch; }
+      };
+      const ok = await run(200);
+      assert.ok(!ok.error, ok.error && ok.error.stack);
+      assert.deepEqual(ok.calls.slice(0, 5), ['GET /api/doc/asset', 'POST /api/doc/create', 'PUT /api/doc/asset', 'PUT /api/doc/asset', 'PUT /api/doc/asset']);
+      assert.ok(ok.calls.includes('POST /api/doc/versions'));
+      const refused = await run(413);
+      assert.equal(IMP.pdfErrorText(refused.error), 'This doc already stores 1000 images.');
+      assert.ok(refused.calls.includes('DELETE /api/doc') && !refused.calls.includes('POST /api/doc/versions'), refused.calls.join());
     });
   }
 

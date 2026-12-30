@@ -1294,6 +1294,8 @@ async function deleteDocEverywhere(env, slug, { markers = [] } = {}) {
     if (keys.length) await env.DOCS.delete(keys);
     cursor = r.truncated ? r.cursor : undefined;
   } while (cursor);
+  // Its stored images (page images of a PDF doc) and any pending upload.
+  await deleteDocAssets(env, slug);
   await removeDocIndex(env, slug, idx);
   // Through the DO (the canonical store), not just the KV mirror: deleting
   // only KV left DO storage populated. The wipe op clears state.storage; the
@@ -3405,6 +3407,9 @@ function edgeCache() {
 // there), with the rest in a header, so a hit is piped to the reader as
 // bytes -- never decoded into a string, searched and re-encoded on the way.
 const FRAME_TAIL_HEADER = 'X-Tdoc-Frame-Tail';
+// Set on an entry whose body names the doc's stored images: a hit is then
+// read as text so each path gets the reader's key (docAssetKeyed).
+const FRAME_ASSETS_HEADER = 'X-Tdoc-Frame-Assets';
 function splitFrameBody(baked) {
   const at = baked.indexOf('</body>');
   return at === -1 ? { head: baked, tail: '' } : { head: baked.slice(0, at), tail: baked.slice(at) };
@@ -3420,10 +3425,10 @@ async function frameCacheGet(key) {
   try {
     const hit = await cache.match(key);
     if (!hit || !hit.body) return null;
-    return { body: hit.body, tail: decodeURIComponent(hit.headers.get(FRAME_TAIL_HEADER) || '') };
+    return { body: hit.body, tail: decodeURIComponent(hit.headers.get(FRAME_TAIL_HEADER) || ''), assets: hit.headers.get(FRAME_ASSETS_HEADER) === '1' };
   } catch { return null; }
 }
-async function frameCachePut(key, baked) {
+async function frameCachePut(key, baked, assets = false) {
   const cache = edgeCache();
   if (!cache) return;
   try {
@@ -3433,6 +3438,7 @@ async function frameCachePut(key, baked) {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'public, max-age=31536000',
         [FRAME_TAIL_HEADER]: encodeURIComponent(tail),
+        ...(assets ? { [FRAME_ASSETS_HEADER]: '1' } : {}),
       },
     }));
   } catch {}
@@ -22138,6 +22144,10 @@ export class CommentsStore {
       const { blank: _spent, ...written } = priorVersions[0];
       readForSave = { ...metaRead, versions: [written] };
     }
+    // The doc's stored images this version names: there, kept, and with no
+    // reader's key left in a path (a save from the frame's DOM carries them).
+    const assetCommit = await finalizeDocAssets(this.env, slug, String(op.html));
+    if (!assetCommit.ok) return { status: assetCommit.status, body: assetCommit.body };
     const reservation = overScaffold
       ? { ok: true, next: 1 }
       : await this._reserveForSave(slug, op.baseVersion, readForSave);
@@ -22151,7 +22161,7 @@ export class CommentsStore {
       const widgetBase = Number.isInteger(Number(op.widget_base)) && Number(op.widget_base) > 0 ? Number(op.widget_base) : op.baseVersion;
       const widgetFrom = `/d/${slug}/v/${widgetBase}/widget/`;
       const widgetTo = `/d/${slug}/v/${reservation.next}/widget/`;
-      const rewritten = String(op.html).split(widgetFrom).join(widgetTo);
+      const rewritten = assetCommit.html.split(widgetFrom).join(widgetTo);
       // A document created blank IS its heading — that is where its author
       // typed the title, and it keeps following the heading. Every other
       // document has a title of its own, which renaming changes; its first h1
@@ -28906,6 +28916,344 @@ async function purgeExpiredMcpUploads(env, now = Date.now()) {
   return { deleted };
 }
 
+// ---- doc assets: a doc's page images, stored beside it --------------------
+// A doc made from a PDF is one image per page. Inlined as data: URIs (the
+// way create_upload and the CLI ship images) they share the 2 MB version cap
+// with everything else, which held a PDF to about 50 pages at low dpi. So
+// page images can live outside the HTML instead, in the same DOCS bucket,
+// and the HTML names them by path:
+//
+//   /d/<slug>/assets/<sha256>.<jpg|png|webp>
+//
+// R2 layout: doc-assets/<slug>/<sha256>.<ext> (the bytes, named by their own
+// hash, so a re-upload of the same page is free and a name always means the
+// same bytes), and doc-asset-pending/<slug>/<file>, an empty marker for an
+// upload no committed version names yet. Not under docs/<slug>/: bytes there
+// make a slug taken (docBytesExist), and the CLI uploads a new doc's pages
+// before its first publish claims the slug.
+//
+// Access is the doc's, decided the way the doc itself is (enforceDocAccess:
+// trash, link sharing, sign-in, allowlist, team, deleted accounts), on every
+// request; one asset is readable exactly when its doc is, and assets are per
+// doc, not per version, so older versions keep their images. The page images
+// are read from inside the sandboxed /frame, whose origin is opaque: the
+// browser sends no SameSite=Lax session cookie with those requests. So the
+// frame response, which has just passed the doc's gate, gives each of the
+// doc's own asset paths a key (?k=): the reader's session id and the slug,
+// encrypted and authenticated under a server key, good for 6-12 hours. An
+// asset request without a cookie that passes runs the same gate as that
+// session, so logging out, losing access, the doc going to Trash or the
+// account being deleted all stop it at once; the key only ever opens this
+// doc's assets. It is never stored: a save strips it.
+//
+// Limits: DOC_ASSET_FILE_MAX a file, DOC_ASSET_DOC_MAX_FILES / _BYTES a doc
+// (all versions, pending uploads included), DOC_ASSET_PER_HOUR uploads an
+// account. Abandoned uploads: a commit that names an asset drops its pending
+// marker; the hourly cron deletes any asset whose marker is older than
+// DOC_ASSET_PENDING_TTL. Purging the doc deletes them all.
+const DOC_ASSET_PREFIX = 'doc-assets/';
+const DOC_ASSET_PENDING_PREFIX = 'doc-asset-pending/';
+const DOC_ASSET_FILE_MAX = 4 * 1024 * 1024;
+const DOC_ASSET_DOC_MAX_FILES = 1000;
+const DOC_ASSET_DOC_MAX_BYTES = 250 * 1024 * 1024;
+const DOC_ASSET_PER_HOUR = 1500;
+const DOC_ASSET_PENDING_TTL = 24 * 60 * 60 * 1000;
+const DOC_ASSET_KEY_WINDOW = 6 * 60 * 60 * 1000;
+const DOC_ASSET_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const DOC_ASSET_EXT_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+const DOC_ASSET_FILE_RE = /^[0-9a-f]{64}\.(?:jpg|png|webp)$/;
+const DOC_ASSET_ROUTE_RE = /^\/d\/([^/]+)\/assets\/([0-9a-f]{64}\.(?:jpg|png|webp))$/;
+
+// The store needs a server key for the frame's asset keys (the same secret
+// chain create_upload signs with). Without one there is no store, and the
+// clients inline their images as before.
+function docAssetsAvailable(env) {
+  return !!(env && env.DOCS && mcpUploadSecret(env));
+}
+// GET /api/doc/asset: whether this server stores doc images, and its limits
+// (the PDF import and tdoc-publish ask before they upload).
+function docAssetsInfo(env) {
+  const available = docAssetsAvailable(env);
+  return { ok: true, available, ...(available ? { types: Object.keys(DOC_ASSET_TYPES), file_max: DOC_ASSET_FILE_MAX, doc_max_files: DOC_ASSET_DOC_MAX_FILES, doc_max_bytes: DOC_ASSET_DOC_MAX_BYTES, pending_ttl_hours: DOC_ASSET_PENDING_TTL / 3600000 } : {}) };
+}
+function docAssetKey(slug, file) { return `${DOC_ASSET_PREFIX}${slug}/${file}`; }
+function docAssetPendingKey(slug, file) { return `${DOC_ASSET_PENDING_PREFIX}${slug}/${file}`; }
+function docAssetPath(slug, file) { return `/d/${slug}/assets/${file}`; }
+// The doc's own asset paths in `html`, with any ?k= after them. The slug is
+// [a-z0-9-] (isValidSlug), so it goes into the pattern as it is.
+function docAssetRefRe(slug) {
+  return new RegExp(`/d/${slug}/assets/([0-9a-f]{64}\\.(?:jpg|png|webp))(\\?k=[A-Za-z0-9_-]*)?`, 'g');
+}
+function docAssetMentions(html, slug) {
+  return typeof html === 'string' && isValidSlug(slug) && html.indexOf(`/d/${slug}/assets/`) !== -1;
+}
+// The files the HTML names (a Set), and the HTML with no key in it.
+function docAssetRefs(html, slug) {
+  const files = new Set();
+  if (!docAssetMentions(html, slug)) return { files, html };
+  const out = html.replace(docAssetRefRe(slug), (_m, file) => { files.add(file); return docAssetPath(slug, file); });
+  return { files, html: out };
+}
+// Every key under a prefix, paged: Map key -> { size, uploaded }.
+async function r2ListAll(env, prefix, maxPages = 10) {
+  const out = new Map();
+  let cursor;
+  for (let page = 0; page < maxPages; page++) {
+    const listed = await env.DOCS.list({ prefix, ...(cursor ? { cursor } : {}) });
+    for (const o of listed.objects || []) out.set(o.key, { size: Number(o.size) || 0, uploaded: o.uploaded instanceof Date ? o.uploaded.getTime() : Number(o.uploaded) || 0 });
+    if (!listed.truncated || !listed.cursor) break;
+    cursor = listed.cursor;
+  }
+  return out;
+}
+async function docAssetFiles(env, slug) {
+  const listed = await r2ListAll(env, `${DOC_ASSET_PREFIX}${slug}/`);
+  const files = new Map();
+  for (const [key, info] of listed) files.set(key.slice(DOC_ASSET_PREFIX.length + slug.length + 1), info);
+  return files;
+}
+
+// A version about to be stored: drop any key from the doc's asset paths,
+// check each named asset is there, and take the pending mark off them (so
+// the cron keeps them). The marks go first: a save that fails after this
+// leaves an unmarked asset (counted against the doc, deleted with it), never
+// a committed version whose image the cron deleted. Returns { ok, html,
+// count } or { ok: false, status, body }. `commit: false` only checks (a
+// route refusing early, before it claims anything).
+async function finalizeDocAssets(env, slug, html, { commit = true } = {}) {
+  const { files, html: clean } = docAssetRefs(html, slug);
+  if (!files.size) return { ok: true, html: clean, count: 0 };
+  if (files.size > DOC_ASSET_DOC_MAX_FILES) {
+    return { ok: false, status: 413, body: { error: 'doc_assets_too_many', limit: DOC_ASSET_DOC_MAX_FILES, message: `A doc can show up to ${DOC_ASSET_DOC_MAX_FILES} stored images; this version names ${files.size}.` } };
+  }
+  const names = [...files];
+  for (let i = 0; commit && i < names.length; i += 1000) {
+    await env.DOCS.delete(names.slice(i, i + 1000).map((f) => docAssetPendingKey(slug, f)));
+  }
+  const stored = await docAssetFiles(env, slug);
+  const missing = names.filter((f) => !stored.has(f));
+  if (missing.length) {
+    return { ok: false, status: 409, body: { error: 'doc_assets_missing', missing: missing.slice(0, 10), count: missing.length, message: `${missing.length} image${missing.length === 1 ? '' : 's'} this version shows ${missing.length === 1 ? 'is' : 'are'} not stored for this doc (an upload that never finished, or one older than a day). Upload ${missing.length === 1 ? 'it' : 'them'} again, then save.` } };
+  }
+  return { ok: true, html: clean, count: files.size };
+}
+
+// A copy of a doc (duplicate) gets its own copies of the assets its version
+// names, under the new slug, already committed.
+async function copyDocAssets(env, fromSlug, toSlug, html) {
+  const { files, html: clean } = docAssetRefs(html, fromSlug);
+  if (!files.size) return { html: clean, copied: 0 };
+  let copied = 0;
+  const names = [...files];
+  for (let i = 0; i < names.length; i += 6) {
+    await Promise.all(names.slice(i, i + 6).map(async (file) => {
+      const obj = await env.DOCS.get(docAssetKey(fromSlug, file));
+      if (!obj) return;
+      const bytes = obj.body && typeof obj.arrayBuffer !== 'function' ? obj.body : new Uint8Array(await obj.arrayBuffer());
+      await env.DOCS.put(docAssetKey(toSlug, file), bytes, { httpMetadata: { contentType: DOC_ASSET_EXT_TYPES[file.split('.').pop()] } });
+      copied += 1;
+    }));
+  }
+  return { html: clean.split(`/d/${fromSlug}/assets/`).join(`/d/${toSlug}/assets/`), copied };
+}
+
+// The key a frame response gives the doc's asset paths: AES-GCM over
+// { s: slug, i: session id, e: expiry } under a key derived from the server
+// secret. The IV is derived from the claims, so one reader gets the same key
+// for a whole window and the browser cache keeps the pages.
+async function docAssetCipher(env) {
+  const secret = mcpUploadSecret(env);
+  if (!secret) return null;
+  const raw = await hmacBytes(secret, 'tdoc-doc-asset-key-v1');
+  const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  return { key, ivKey: await hmacBytes(secret, 'tdoc-doc-asset-iv-v1') };
+}
+async function docAssetToken(env, slug, sid, now = Date.now()) {
+  const cipher = await docAssetCipher(env);
+  if (!cipher) return '';
+  const e = (Math.floor(now / DOC_ASSET_KEY_WINDOW) + 2) * DOC_ASSET_KEY_WINDOW;
+  const claims = JSON.stringify({ s: slug, i: /^[a-f0-9]{1,128}$/.test(String(sid || '')) ? sid : '', e });
+  const iv = (await hmacBytes(cipher.ivKey, claims)).slice(0, 12);
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('doc-asset') }, cipher.key, new TextEncoder().encode(claims)));
+  const out = new Uint8Array(12 + sealed.length);
+  out.set(iv, 0);
+  out.set(sealed, 12);
+  return b64urlBytes(out);
+}
+async function docAssetTokenClaims(env, token, now = Date.now()) {
+  if (typeof token !== 'string' || token.length < 40 || token.length > 512 || !/^[A-Za-z0-9_-]+$/.test(token)) return null;
+  const cipher = await docAssetCipher(env);
+  if (!cipher) return null;
+  try {
+    const bytes = bytesFromB64url(token);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: new TextEncoder().encode('doc-asset') }, cipher.key, bytes.slice(12));
+    const claims = JSON.parse(new TextDecoder().decode(plain));
+    if (!claims || typeof claims.s !== 'string' || typeof claims.i !== 'string' || !(Number(claims.e) > now)) return null;
+    return claims;
+  } catch { return null; }
+}
+// The doc's own asset paths in a body served to a reader who passed the gate
+// with session `sid` (or none): each gets the key.
+async function docAssetKeyed(env, slug, html, sid) {
+  if (!docAssetMentions(html, slug)) return html;
+  const token = await docAssetToken(env, slug, sid);
+  if (!token) return html;
+  return html.replace(docAssetRefRe(slug), (_m, file) => `${docAssetPath(slug, file)}?k=${token}`);
+}
+
+// GET/HEAD /d/<slug>/assets/<file>: the doc's gate, by cookie / token, or
+// as the session the key names. A verdict for a key is remembered for 15
+// seconds per isolate (a 300-page doc is 300 requests), so losing access
+// reaches images that are still loading within that.
+const DOC_ASSET_VERDICTS = new Map();
+function docAssetVerdictMs(env) {
+  const n = Number(env && env.TDOC_DOC_ASSET_VERDICT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 15 * 1000;
+}
+async function handleDocAssetGet(env, req, url, slug, file) {
+  const deny = (status) => new Response(status === 404 ? 'Not found' : 'Not available', {
+    status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+  });
+  if (!isValidSlug(slug) || !DOC_ASSET_FILE_RE.test(file)) return deny(404);
+  // A slug no doc has (yet): its pending uploads are nobody's to read.
+  const record = await loadDocRecord(env, slug);
+  if (!record) return deny(404);
+  let gate = await enforceDocAccess(env, req, slug, null);
+  if (!gate.ok && !gate.gone) {
+    const k = url.searchParams.get('k') || '';
+    const now = Date.now();
+    const cached = k ? DOC_ASSET_VERDICTS.get(`${slug}\n${k}`) : null;
+    if (cached && cached.until > now) {
+      if (cached.ok) gate = { ok: true };
+    } else if (k) {
+      const claims = await docAssetTokenClaims(env, k, now);
+      if (claims && claims.s === slug) {
+        const as = new Request(url.origin + '/', { headers: claims.i ? { Cookie: `tdoc_sid=${claims.i}` } : {} });
+        const again = await enforceDocAccess(env, as, slug, null);
+        if (again.ok) gate = again;
+      }
+      if (DOC_ASSET_VERDICTS.size > 2000) DOC_ASSET_VERDICTS.clear();
+      if (docAssetVerdictMs(env)) DOC_ASSET_VERDICTS.set(`${slug}\n${k}`, { ok: !!gate.ok, until: now + docAssetVerdictMs(env) });
+    }
+  }
+  if (!gate.ok) return deny(gate.gone ? 404 : (gate.response && gate.response.status) || 403);
+  const key = docAssetKey(slug, file);
+  const headers = {
+    'Content-Type': DOC_ASSET_EXT_TYPES[file.split('.').pop()],
+    // The bytes behind a name never change; whether this reader may see
+    // them can, so the browser keeps them only for itself, and not long.
+    'Cache-Control': 'private, max-age=3600',
+    'ETag': `"${file.slice(0, 64)}"`,
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    // Read by the sandboxed (opaque-origin) doc frame.
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Referrer-Policy': 'no-referrer',
+  };
+  if (req.method === 'HEAD') {
+    const head = await env.DOCS.head(key);
+    if (!head) return deny(404);
+    return new Response(null, { headers: { ...headers, 'Content-Length': String(head.size || 0) } });
+  }
+  if (req.headers.get('if-none-match') === headers.ETag && await env.DOCS.head(key)) return new Response(null, { status: 304, headers });
+  const obj = await env.DOCS.get(key);
+  if (!obj) return deny(404);
+  const body = obj.body && typeof obj.body.getReader === 'function' ? obj.body : new Uint8Array(await obj.arrayBuffer());
+  return new Response(body, { headers });
+}
+
+// PUT /api/doc/asset?slug=<slug>, the image as the body, its type as
+// Content-Type (image/jpeg, image/png or image/webp; checked against the
+// bytes). By whoever may write the doc: the browser editor's session (same
+// origin), or an account / upload token (tdoc-publish), which may also name
+// a slug no doc has yet (its first publish comes after its pages). Answers
+// { ok, url, file, bytes, existed }; `url` is what the HTML names.
+async function handleDocAssetPut(env, req, url) {
+  const refuse = (status, error, message, extra = {}) => json({ ok: false, error, message, ...extra }, { status, headers: { 'Cache-Control': 'no-store' } });
+  if (!docAssetsAvailable(env)) return refuse(503, 'doc_assets_unavailable', 'This tdoc server does not store doc images. Inline them instead.');
+  const slug = String(url.searchParams.get('slug') || '');
+  if (!isValidSlug(slug)) return refuse(400, 'invalid_slug', 'A valid slug is required.');
+  const type = String(req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const ext = DOC_ASSET_TYPES[type];
+  if (!ext) return refuse(415, 'unsupported_type', 'Doc images are JPEG, PNG or WebP.');
+  let accountKey = '';
+  if (req.headers.get('authorization')) {
+    const auth = await requireUploadAuth(req, env);
+    if (!auth.ok) return auth.response;
+    const gate = await requireDocWriteAccess(env, auth.actor, slug, { create: true });
+    if (!gate.ok) return gate.response;
+    const spaceRefusal = feedbackSpaceVersionRefusal(gate.meta);
+    if (spaceRefusal) return spaceRefusal;
+    accountKey = (auth.actor && auth.actor.account_id) || 'admin';
+  } else {
+    // A cookie may only be spent by tdoc's own pages.
+    if ((req.headers.get('origin') || '') !== url.origin) return refuse(403, 'forbidden', 'Cross-site upload refused.');
+    const auth = await authorizeDocEdit(req, env, slug);
+    if (!auth.ok) return auth.response;
+    accountKey = (auth.session && auth.session.account_id) || actorKey(auth.session) || 'session';
+  }
+  const declared = Number(req.headers.get('content-length') || 0);
+  if (declared && (!Number.isFinite(declared) || declared > DOC_ASSET_FILE_MAX)) {
+    return refuse(413, 'doc_asset_too_large', `An image may be at most ${DOC_ASSET_FILE_MAX / 1024 / 1024} MB.`, { limit: DOC_ASSET_FILE_MAX });
+  }
+  const bytes = await mcpReadCapped(req, DOC_ASSET_FILE_MAX);
+  if (!bytes) return refuse(413, 'doc_asset_too_large', `An image may be at most ${DOC_ASSET_FILE_MAX / 1024 / 1024} MB.`, { limit: DOC_ASSET_FILE_MAX });
+  if (!bytes.length || !mcpUploadContentOk(type, bytes)) return refuse(400, 'invalid_image', `The bytes are not a ${ext.toUpperCase()} image.`);
+  if (await rateLimited(env, `doc-asset:${String(accountKey).slice(0, 96)}`, DOC_ASSET_PER_HOUR, 3600)) {
+    return refuse(429, 'rate_limited', `At most ${DOC_ASSET_PER_HOUR} images an hour. Try again later.`);
+  }
+  const file = `${[...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('')}.${ext}`;
+  const key = docAssetKey(slug, file);
+  const answer = (existed) => json({ ok: true, url: docAssetPath(slug, file), file, bytes: bytes.length, existed }, { headers: { 'Cache-Control': 'no-store' } });
+  if (await env.DOCS.head(key)) {
+    // Still pending: its day starts again, so the commit coming finds it.
+    const pending = docAssetPendingKey(slug, file);
+    if (await env.DOCS.head(pending)) await env.DOCS.put(pending, '');
+    return answer(true);
+  }
+  const stored = await docAssetFiles(env, slug);
+  let total = 0;
+  for (const info of stored.values()) total += info.size;
+  if (stored.size + 1 > DOC_ASSET_DOC_MAX_FILES || total + bytes.length > DOC_ASSET_DOC_MAX_BYTES) {
+    return refuse(413, 'doc_assets_full', `This doc already stores ${stored.size} images (${Math.round(total / 1024 / 1024)} MB); a doc holds up to ${DOC_ASSET_DOC_MAX_FILES} images and ${DOC_ASSET_DOC_MAX_BYTES / 1024 / 1024} MB. Split the PDF into smaller docs.`, { files: stored.size, bytes: total, limit_files: DOC_ASSET_DOC_MAX_FILES, limit_bytes: DOC_ASSET_DOC_MAX_BYTES });
+  }
+  // The mark first: an asset is never stored without one until a commit.
+  await env.DOCS.put(docAssetPendingKey(slug, file), '');
+  await env.DOCS.put(key, bytes, { httpMetadata: { contentType: type }, customMetadata: { by: String(accountKey).slice(0, 96) } });
+  return answer(false);
+}
+
+// The hourly cron: assets still marked pending a day after their upload are
+// deleted, mark and all. A bounded batch per run.
+async function purgeExpiredDocAssets(env, now = Date.now()) {
+  if (!env || !env.DOCS || typeof env.DOCS.list !== 'function') return { deleted: 0 };
+  const pending = await r2ListAll(env, DOC_ASSET_PENDING_PREFIX, 20);
+  const doomed = [];
+  for (const [key, info] of pending) {
+    if (!info.uploaded || info.uploaded + DOC_ASSET_PENDING_TTL >= now) continue;
+    const rest = key.slice(DOC_ASSET_PENDING_PREFIX.length);
+    const slash = rest.indexOf('/');
+    const slug = rest.slice(0, slash);
+    const file = rest.slice(slash + 1);
+    if (slash > 0 && isValidSlug(slug) && DOC_ASSET_FILE_RE.test(file)) doomed.push(docAssetKey(slug, file));
+    doomed.push(key);
+  }
+  for (let i = 0; i < doomed.length; i += 1000) await env.DOCS.delete(doomed.slice(i, i + 1000));
+  return { deleted: doomed.length };
+}
+// Everything a doc stores beside its versions, when the doc itself goes.
+async function deleteDocAssets(env, slug) {
+  for (const prefix of [`${DOC_ASSET_PREFIX}${slug}/`, `${DOC_ASSET_PENDING_PREFIX}${slug}/`]) {
+    let cursor;
+    do {
+      const r = await env.DOCS.list({ prefix, ...(cursor ? { cursor } : {}) });
+      const keys = (r.objects || []).map((o) => o.key);
+      if (keys.length) await env.DOCS.delete(keys);
+      cursor = r.truncated ? r.cursor : undefined;
+    } while (cursor);
+  }
+}
+
 // What a relative reference names, the way a file on disk would resolve it
 // next to index.html; null for anything absolute (a scheme, //host, /path,
 // #fragment).
@@ -31167,6 +31515,12 @@ const tdocHandlers = {
     // read-only and exposes no listing/search surface.
     // A sheet embedded in a page, as data (handleSheetEmbed).
     if (p === '/api/embed/sheet' && method === 'GET') return handleSheetEmbed(env, req, url, ctx);
+    // A doc's stored images (page images of a PDF doc): the upload, and the
+    // read, gated like the doc itself (see "doc assets").
+    if (p === '/api/doc/asset' && (method === 'PUT' || method === 'POST')) return handleDocAssetPut(env, req, url);
+    if (p === '/api/doc/asset' && method === 'GET') return json(docAssetsInfo(env), { headers: { 'Cache-Control': 'no-store' } });
+    const docAssetMatch = (method === 'GET' || method === 'HEAD') ? p.match(DOC_ASSET_ROUTE_RE) : null;
+    if (docAssetMatch) return handleDocAssetGet(env, req, url, docAssetMatch[1], docAssetMatch[2]);
     // "Allow sheet embeds on this page": the owner vouches for the page's
     // versions that name no writer (handleSheetEmbedAttest).
     if (p === '/api/embed/attest' && (method === 'POST' || method === 'GET')) return handleSheetEmbedAttest(env, req, url);
@@ -31230,18 +31584,25 @@ const tdocHandlers = {
         // before hashes were) is baked on every view, as before.
         const cacheKey = frameCacheKey(url.origin, slug, vStr, gate.meta, await frameBakeGeneration());
         const tag = `<script id="tdoc-frame-probe" data-tdoc-provider nonce="${nonce}">${PROBE_JS}</script>`;
+        // The doc's stored images are read without the session cookie (the
+        // frame's origin is opaque): each path gets this reader's key. The
+        // session is the cookie's, never a token's.
+        const assetSid = gate.session && !gate.session.feedback && !gate.bearerSession && !gate.ownerToken ? (parseCookie(req) || '') : '';
         const hit = cacheKey ? await frameCacheGet(cacheKey) : null;
-        if (hit) {
+        if (hit && hit.assets) {
+          body = await docAssetKeyed(env, slug, await new Response(hit.body).text(), assetSid) + frameSuffix(tag, hit.tail);
+        } else if (hit) {
           body = streamWithSuffix(hit.body, frameSuffix(tag, hit.tail));
         } else {
           const obj = await env.DOCS.get(`docs/${slug}/v${vStr}/index.html`);
           if (!obj) return text(`Not found: ${slug} v${vStr}`, { status: 404 });
           const baked = bakeFrameBody(await obj.text());
+          const assets = docAssetMentions(baked, slug);
           if (cacheKey) {
-            const store = frameCachePut(cacheKey, baked);
+            const store = frameCachePut(cacheKey, baked, assets);
             if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(store); else await store;
           }
-          const { head, tail } = splitFrameBody(baked);
+          const { head, tail } = splitFrameBody(assets ? await docAssetKeyed(env, slug, baked, assetSid) : baked);
           body = head + frameSuffix(tag, tail);
         }
       }
@@ -31443,6 +31804,13 @@ const tdocHandlers = {
       const obj = await env.DOCS.get(`docs/${slug}/v${vStr}/index.html`);
       if (!obj) return text(`Not found: ${slug} v${vStr}`, { status: 404 });
       let html = await obj.text();
+      // A downloaded file shows the doc's stored images from tdoc.dev, by
+      // full URL with the reader's key (good for hours, and only while they
+      // can still read the doc).
+      if (docAssetMentions(html, slug)) {
+        const sid = gate.session && !gate.session.feedback && !gate.bearerSession && !gate.ownerToken ? (parseCookie(req) || '') : '';
+        html = (await docAssetKeyed(env, slug, html, sid)).split(`"/d/${slug}/assets/`).join(`"${url.origin}/d/${slug}/assets/`);
+      }
 
       const rawList = await readComments(env, slug);
       ensureMigrated(rawList);
@@ -32401,7 +32769,9 @@ const tdocHandlers = {
       };
       incoming = stampHostedOwnership(incoming, actor);
 
-      const { html: stampedHtml, sha: dupSha } = await prepareDocVersion(rawHtml);
+      // The copy gets its own copies of the stored images it shows.
+      const dupAssets = await copyDocAssets(env, slug, newSlug, rawHtml);
+      const { html: stampedHtml, sha: dupSha } = await prepareDocVersion(dupAssets.html);
       incoming.versions[0].sha = dupSha;
       const r2Key = `docs/${newSlug}/v1/index.html`;
       try {
@@ -36476,6 +36846,9 @@ const tdocHandlers = {
       if (spaceRefusal) return spaceRefusal;
       const authorship = agentWriteRefusal(writeGate.meta, auth.actor);
       if (authorship) return agentWriteRefusalResponse(env, writeGate.meta, authorship);
+      // Stored images the HTML names must all be there, before anything is claimed.
+      const assetCheck = await finalizeDocAssets(env, slug, doc, { commit: false });
+      if (!assetCheck.ok) return json(assetCheck.body, { status: assetCheck.status });
       previewWarning = body.preview_svg == null ? null : validatePreviewSvg(body.preview_svg);
       // An invalid screenshot is a warning, like an invalid preview.svg: the
       // publish goes ahead with the automatic card.
@@ -36679,7 +37052,9 @@ const tdocHandlers = {
       // data-tdoc-aid. The SAME artifact in a different version has the
       // SAME aid — so a comment anchored by aid resolves identity-first
       // and cannot drift onto a different artifact.
-      const { html: stampedHtml, aids, sha: uploadSha } = await prepareDocVersion(doc);
+      const assetCommit = await finalizeDocAssets(env, slug, doc);
+      if (!assetCommit.ok) return json(assetCommit.body, { status: assetCommit.status });
+      const { html: stampedHtml, aids, sha: uploadSha } = await prepareDocVersion(assetCommit.html);
       // Tier-1 client visibility: the server is the only place guaranteed to
       // see every publish, so the version entry records which client produced
       // it. The self-update machinery has failed silently in seven distinct
@@ -37473,6 +37848,13 @@ const tdocHandlers = {
       if (out.docs.length || out.folders.length) console.log(`[trash] purged ${out.docs.length} doc(s), ${out.folders.length} folder(s)`);
     } catch (error) {
       console.error('[trash] purge failed:', error && error.message ? error.message : String(error));
+    }
+    // Doc images uploaded a day ago that no version names (doc assets).
+    try {
+      const out = await purgeExpiredDocAssets(env, now);
+      if (out.deleted) console.log(`[doc-assets] purged ${out.deleted} pending object(s)`);
+    } catch (error) {
+      console.error('[doc-assets] purge failed:', error && error.message ? error.message : String(error));
     }
     // MCP uploads (create_upload) never committed, or left after a commit.
     try {

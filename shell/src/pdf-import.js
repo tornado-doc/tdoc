@@ -1,4 +1,4 @@
-import { createDocument, deleteDocument, renameDocument, saveDocumentVersion } from './document/api.js';
+import { createDocument, deleteDocument, docAssetsInfo, renameDocument, saveDocumentVersion, uploadDocAsset } from './document/api.js';
 
 // Import a PDF as a doc (flag pdfImport): the conversion and the publish.
 // The dialog and the file chooser are pdf-import.jsx.
@@ -18,9 +18,12 @@ import { createDocument, deleteDocument, renameDocument, saveDocumentVersion } f
 //
 // Then the sheet import's path: create a doc, its first save replaces the
 // blank scaffold (so the import is v1), and the doc is named after the file.
-// The images are inlined (a version is one self-contained file of at most
-// 2 MB), so the resolution steps down until the pages fit, and a PDF that
-// does not fit even at the lowest step is refused with what fits.
+// The page images are stored beside the doc (worker "doc assets") when the
+// server keeps them: up to 300 pages at up to 150 dpi, uploaded as they are
+// drawn, the HTML holding only the words and each image's path. A server
+// without the store gets them inlined, as before: a version is one file of
+// at most 2 MB, so the resolution steps down until the pages fit, and a PDF
+// that does not fit even at the lowest step is refused with what fits.
 
 export const PDF_ACCEPT = '.pdf,application/pdf';
 // Read into memory before anything else is done with it.
@@ -74,7 +77,9 @@ function blobToDataUri(blob) {
   });
 }
 
-async function renderPageJpeg(page, step) {
+// A page as a JPEG: a data: URI (inlined), or the Blob itself (`asBlob`, to
+// upload as a stored image).
+async function renderPageJpeg(page, step, asBlob = false) {
   const base = page.getViewport({ scale: 1 });
   const viewport = page.getViewport({ scale: renderScale(base.width, base.height, step.dpi) });
   const canvas = document.createElement('canvas');
@@ -87,7 +92,7 @@ async function renderPageJpeg(page, step) {
     await page.render({ canvasContext: ctx, canvas, viewport, background: '#ffffff' }).promise;
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', step.quality / 100));
     if (!blob) throw new Error('the browser could not encode a page image');
-    return await blobToDataUri(blob);
+    return asBlob ? blob : await blobToDataUri(blob);
   } finally {
     // A full-page canvas is megabytes; let it go now, not at GC.
     canvas.width = 0;
@@ -97,15 +102,31 @@ async function renderPageJpeg(page, step) {
 
 const utf8 = (s) => new TextEncoder().encode(s).byteLength;
 
+// A rendered page as a Blob (a test's render may hand back a data: URI).
+function asJpegBlob(out) {
+  if (typeof Blob !== 'undefined' && out instanceof Blob) return out;
+  const m = /^data:([^;,]+);base64,(.*)$/.exec(String(out || ''));
+  if (!m) throw new Error('the page image could not be read');
+  const raw = atob(m[2]);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return new Blob([bytes], { type: m[1] });
+}
+// How many uploads run at once while the next pages are drawn.
+const UPLOADS_IN_FLIGHT = 3;
+
 // The whole conversion, in the browser. Returns { html, title, pages, words,
-// step, warnings, notice, bytes }; `notice` is UNREAD_TEXT_NOTICE when a font
-// could not be read, else ''. `onProgress({ page, pages, pass })` follows the
-// rendering; `load` (pdf.js) and `render` (a page -> a JPEG data: URI) are
-// for a test to pass its own.
-export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, onProgress = () => {}, load = loadPdfjs, render = renderPageJpeg } = {}) {
+// step, warnings, notice, bytes, stored }; `notice` is UNREAD_TEXT_NOTICE when
+// a font could not be read, else ''. `onProgress({ page, pages, pass })`
+// follows the rendering; `load` (pdf.js) and `render` (a page -> a JPEG data:
+// URI, or a Blob when its third argument is true) are for a test to pass its
+// own. `storage`, when the server keeps doc images: { available() -> bool,
+// open() -> upload(blob) -> path }. open() is called once the PDF has been
+// read and fits (it makes the doc the images go to); `stored` then says the
+// pages were uploaded rather than inlined.
+export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, onProgress = () => {}, load = loadPdfjs, render = renderPageJpeg, storage = null } = {}) {
   const M = await import('../../shared/pdf-markup.mjs');
   const limitBytes = maxBytes || M.DEFAULT_MAX_BYTES;
-  const limitPages = maxPages || M.MAX_PAGES;
   const name = String(file.name || 'document.pdf');
   if (file.size > PDF_MAX_FILE_BYTES) {
     throw new M.PdfImportError(`That file is ${MB(file.size)}. PDFs up to ${MB(PDF_MAX_FILE_BYTES)} can be imported.`, 'too_large');
@@ -153,6 +174,9 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
     }
     const count = pdf.numPages;
     if (!count) throw new M.PdfImportError(`${name} has no pages.`, 'unreadable');
+    // Stored images when the server keeps them; else inlined, as before.
+    const stored = Boolean(storage && await storage.available());
+    const limitPages = maxPages || (stored ? M.MAX_PAGES_STORED : M.MAX_PAGES);
     if (count > limitPages) {
       throw new M.PdfImportError(`${name} has ${count} pages; one doc takes up to ${limitPages}. Split the PDF and import the parts as separate docs.`, 'too_many_pages');
     }
@@ -174,6 +198,9 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
     const words = M.countWords(pages);
     const warnings = M.textLayerWarnings(pages, 1);
     const docTitle = String(title || name.replace(/\.pdf$/i, '')).trim() || 'PDF';
+    if (stored) {
+      return await storedPages(M, { name, docTitle, count, pages, handles, words, warnings, limitBytes, onProgress, render, storage, missed });
+    }
 
     // Then the images, best resolution first. A pass stops as soon as its
     // pages are over the budget, so a big PDF does not render every page
@@ -213,6 +240,52 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
   }
 }
 
+// The pages with their images stored beside the doc. The words-only HTML is
+// measured first (with paths as long as the real ones), so a PDF whose text
+// alone is over the version cap is refused before a doc is made or a page is
+// drawn. Then each page is drawn at the best step whose JPEG fits its share
+// of the import's budget, and uploaded while the next one is drawn.
+async function storedPages(M, { name, docTitle, count, pages, handles, words, warnings, limitBytes, onProgress, render, storage, missed }) {
+  const frame = utf8(M.documentHtml(docTitle, [])) + count;
+  let textBytes = frame;
+  for (let i = 0; i < count; i++) textBytes += utf8(M.pageSection(i + 1, pages[i], M.STORED_PATH_SAMPLE, { lazy: true }));
+  if (textBytes > limitBytes) {
+    const fit = Math.max(1, Math.floor((limitBytes - frame) / ((textBytes - frame) / count)));
+    throw new M.PdfImportError(`${name} has more text than one doc holds: its ${count} pages of words come to ${KB(textBytes)}, and a doc holds ${KB(limitBytes)}. Split the PDF into parts of about ${fit} pages and import each.`, 'too_large');
+  }
+  const upload = await storage.open();
+  const budget = M.storePageBudget(count);
+  const urls = new Array(count);
+  const inFlight = new Set();
+  let lowest = M.STORE_RENDER_STEPS[0];
+  let failure = null;
+  for (let i = 0; i < count && !failure; i++) {
+    onProgress({ page: i + 1, pages: count, pass: 0 });
+    let blob = null;
+    for (let s = 0; s < M.STORE_RENDER_STEPS.length; s++) {
+      const step = M.STORE_RENDER_STEPS[s];
+      try { blob = asJpegBlob(await render(handles[i], step, true)); } catch (error) { throw unreadablePage(M, name, i + 1, error); }
+      if (s > M.STORE_RENDER_STEPS.indexOf(lowest)) lowest = step;
+      if (blob.size <= budget) break;
+    }
+    if (blob.size > M.STORE_FILE_MAX) {
+      throw new M.PdfImportError(`Page ${i + 1} of ${name} is too large an image even at ${lowest.dpi} dpi (${KB(blob.size)}; a page holds ${KB(M.STORE_FILE_MAX)}).`, 'too_large');
+    }
+    const n = i;
+    const job = Promise.resolve(upload(blob)).then((url) => { urls[n] = url; }, (error) => { failure = failure || error; });
+    inFlight.add(job);
+    job.finally(() => inFlight.delete(job));
+    if (inFlight.size >= UPLOADS_IN_FLIGHT) await Promise.race(inFlight);
+  }
+  await Promise.all(inFlight);
+  if (failure) throw failure;
+  const sections = pages.map((page, i) => M.pageSection(i + 1, page, urls[i], { lazy: true }));
+  const html = M.documentHtml(docTitle, sections);
+  if (lowest !== M.STORE_RENDER_STEPS[0]) warnings.push(`some pages rendered at ${lowest.dpi} dpi to keep the doc's images under ${MB(M.STORE_MAX_BYTES)}.`);
+  const notice = missed.size || fontFailed(handles) ? UNREAD_TEXT_NOTICE : '';
+  return { html, title: docTitle, pages: count, words, step: lowest, warnings, notice, bytes: utf8(html), stored: true };
+}
+
 // A page pdf.js could not read or draw: one sentence, not its internals.
 function unreadablePage(M, name, n, error) {
   if (error && error.name === 'PdfImportError') return error;
@@ -231,17 +304,29 @@ function fontFailed(handles) {
   return false;
 }
 
-// `convert` passes through to pdfFileToDocHtml (onProgress; a test's load/render).
+// `convert` passes through to pdfFileToDocHtml (onProgress; a test's
+// load/render/storage). With stored images the doc is made once the PDF has
+// been read and fits (its pages are uploaded to it); inlined, after the
+// conversion, as before.
 export async function importPdfDocument(file, team, convert = {}) {
-  const made = await pdfFileToDocHtml(file, convert);
-  const created = await createDocument(team || '');
-  let saved;
+  let created = null;
+  const storage = convert.storage !== undefined ? convert.storage : {
+    available: async () => Boolean(await docAssetsInfo()),
+    open: async () => {
+      created = await createDocument(team || '');
+      return async (blob) => (await uploadDocAsset(created.slug, blob)).url;
+    },
+  };
+  let made, saved;
   try {
+    made = await pdfFileToDocHtml(file, { ...convert, storage });
+    if (!created) created = await createDocument(team || '');
     saved = await saveDocumentVersion(created.slug, created.version || 1, made.html);
   } catch (error) {
     // Nothing of the PDF was saved: the blank doc made for it goes to the
-    // Trash rather than sit in My docs as an empty "Untitled".
-    try { await deleteDocument(created.slug); } catch {}
+    // Trash rather than sit in My docs as an empty "Untitled". Pages it
+    // uploaded go with it (the server drops images no version names).
+    if (created) { try { await deleteDocument(created.slug); } catch {} }
     throw error;
   }
   // A blank doc is titled from its first heading; a PDF has none, so it is
@@ -257,6 +342,7 @@ export function pdfErrorText(error) {
   if (error.name === 'PdfImportError') return error.message;
   if (error.body?.error === 'quota_docs') return 'You have reached your plan\'s doc limit. Delete a doc or upgrade, then import again.';
   if (error.body?.error === 'payload_too_large') return 'This PDF is larger than a doc can be. Split it into smaller parts and import each.';
+  if (error.body?.error === 'doc_assets_full' || error.body?.error === 'rate_limited') return error.body.message || error.message;
   if (error.status === 401) return 'Sign in to import a PDF.';
   return error.message || 'The import failed. Try again.';
 }

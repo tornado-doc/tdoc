@@ -863,6 +863,23 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
 // into a filesystem path MUST run it through here first — otherwise
 // `slug=../../etc` escapes ROOT via path.join (confirmed path-traversal on the
 // comment routes). Returns the slug if safe, else null.
+// A request body as bytes, at most `maxBytes` (doc images).
+const LOCAL_ASSET_FILE_MAX = 4 * 1024 * 1024;
+const LOCAL_ASSET_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+function readRawBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (d) => {
+      size += d.length;
+      if (size > maxBytes) { reject(new Error('body too large')); req.destroy(); return; }
+      chunks.push(d);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 function safeSlug(slug) {
   return (typeof slug === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(slug)) ? slug : null;
 }
@@ -2102,6 +2119,50 @@ const server = http.createServer(async (req, res) => {
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store',
       'Vary': 'Sec-Fetch-Dest',
+    });
+  }
+
+  // A doc's stored images: the local twin of the worker's doc assets (the
+  // page images of a PDF doc), files under <slug>/assets/<sha256>.<ext>. The
+  // local server has one person and no sharing, so no gate and no keys.
+  if (p === '/api/doc/asset' && req.method === 'GET') {
+    return json(res, 200, { ok: true, available: true, types: Object.keys(LOCAL_ASSET_TYPES), file_max: LOCAL_ASSET_FILE_MAX }, { 'Cache-Control': 'no-store' });
+  }
+  if (p === '/api/doc/asset' && (req.method === 'PUT' || req.method === 'POST')) {
+    // Not JSON (isLocalMutation's rule), so the same origin check by hand: a
+    // PUT of an image is never a simple request, and a page elsewhere is refused.
+    const origin = req.headers.origin;
+    let localOrigin = true;
+    if (origin) { try { localOrigin = ['localhost', '127.0.0.1', '::1'].includes(new URL(origin).hostname); } catch { localOrigin = false; } }
+    if (!localOrigin) return json(res, 403, { error: 'forbidden' });
+    const slug = safeSlug(url.searchParams.get('slug'));
+    if (!slug || !fs.existsSync(path.join(ROOT, slug))) return json(res, 404, { error: 'not_found' });
+    const ext = LOCAL_ASSET_TYPES[String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()];
+    if (!ext) return json(res, 415, { error: 'unsupported_type', message: 'Doc images are JPEG, PNG or WebP.' });
+    let bytes;
+    try { bytes = await readRawBody(req, LOCAL_ASSET_FILE_MAX); } catch { return json(res, 413, { error: 'doc_asset_too_large', limit: LOCAL_ASSET_FILE_MAX }); }
+    const magic = { jpg: [0xff, 0xd8, 0xff], png: [0x89, 0x50, 0x4e, 0x47], webp: [0x52, 0x49, 0x46, 0x46] }[ext];
+    if (bytes.length < 8 || !magic.every((b, i) => bytes[i] === b)) return json(res, 400, { error: 'invalid_image' });
+    const file = `${require('crypto').createHash('sha256').update(bytes).digest('hex')}.${ext}`;
+    const dir = path.join(ROOT, slug, 'assets');
+    fs.mkdirSync(dir, { recursive: true });
+    const existed = fs.existsSync(path.join(dir, file));
+    if (!existed) fs.writeFileSync(path.join(dir, file), bytes);
+    return json(res, 200, { ok: true, url: `/d/${slug}/assets/${file}`, file, bytes: bytes.length, existed });
+  }
+  const localAssetMatch = p.match(/^\/d\/([^/]+)\/assets\/([0-9a-f]{64}\.(?:jpg|png|webp))$/)
+    // tdoc-new --from-pdf before a publish: the pages beside the version.
+    || p.match(/^\/d\/([^/]+)\/v\/(\d+)\/(pdf-pages\/p-\d{1,5}\.jpg)$/);
+  if (localAssetMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+    const slug = safeSlug(localAssetMatch[1]);
+    if (!slug) return send(res, 400, 'invalid slug');
+    const file = localAssetMatch[3]
+      ? path.join(ROOT, slug, `v${localAssetMatch[2]}`, localAssetMatch[3])
+      : path.join(ROOT, slug, 'assets', localAssetMatch[2]);
+    if (!fs.existsSync(file)) return send(res, 404, 'Not found');
+    const type = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[file.split('.').pop()];
+    return send(res, 200, req.method === 'HEAD' ? '' : fs.readFileSync(file), {
+      'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'cross-origin',
     });
   }
 

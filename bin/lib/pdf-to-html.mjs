@@ -7,13 +7,22 @@
 // reads the section back to tell an agent which page a comment is on.
 //
 // Poppler does the reading (pdftoppm renders, pdftotext -bbox-layout gives
-// the words and their boxes); nothing is uploaded from here. The images are
-// inlined (data: URIs) because a version is one self-contained HTML file of
-// at most 2 MB: the resolution and JPEG quality step down until the pages
-// fit, and a PDF that does not fit even at the lowest step is refused with
-// what to do instead (--pages).
+// the words and their boxes); nothing is uploaded from here.
 //
-//   node bin/lib/pdf-to-html.mjs [--title T] [--pages A-B] [--max-bytes N] [--quiet] <file.pdf>
+// With --assets-dir (tdoc-new's default) each page is a JPEG file in that
+// directory, named in the HTML as pdf-pages/p-<n>.jpg; tdoc-new puts the
+// directory beside the version, the local server shows it, and tdoc-publish
+// uploads the files as the doc's stored images (worker "doc assets") and
+// publishes the HTML naming them there. The version then holds only the
+// words: up to 300 pages, at up to 150 dpi.
+//
+// Without it (--inline-images in tdoc-new) the images are inlined (data:
+// URIs), because a version is one self-contained HTML file of at most 2 MB:
+// the resolution and JPEG quality step down until the pages fit, and a PDF
+// that does not fit even at the lowest step is refused with what to do
+// instead (--pages).
+//
+//   node bin/lib/pdf-to-html.mjs [--title T] [--pages A-B] [--max-bytes N] [--assets-dir D] [--quiet] <file.pdf>
 //
 // Warnings go to stderr; a refusal exits 1 with a message for a person.
 import fs from 'node:fs';
@@ -25,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 import {
   MAX_PAGES, DEFAULT_MAX_BYTES, RENDER_STEPS, PdfImportError, escapeHtml, textEms,
   pageSection, PDF_CSS, documentHtml, textLayerWarnings, countWords,
+  MAX_PAGES_STORED, STORE_RENDER_STEPS, STORE_FILE_MAX, STORE_MAX_BYTES, storePageBudget, STORED_PATH_SAMPLE,
 } from '../../shared/pdf-markup.mjs';
 
 // The markup (and the limits) live in shared/pdf-markup.mjs, which the
@@ -88,6 +98,9 @@ export function parsePageRange(spec, count) {
   return { first, last: Math.min(last, count) };
 }
 
+// Where tdoc-new puts the page files, relative to the version's index.html.
+export const PAGES_DIR = 'pdf-pages';
+
 function renderPages(file, range, step, dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -101,8 +114,10 @@ function renderPages(file, range, step, dir) {
   return out;
 }
 
-// The whole conversion. Returns { html, pages, words, step, warnings, bytes }.
-export function convertPdf(file, { title = '', pages: pageSpec = '', maxBytes = DEFAULT_MAX_BYTES, maxPages = MAX_PAGES } = {}) {
+// The whole conversion. Returns { html, pages, words, step, warnings, bytes }
+// (and `stored: true`, `images: [file]` with `assetsDir`).
+export function convertPdf(file, { title = '', pages: pageSpec = '', maxBytes = DEFAULT_MAX_BYTES, maxPages, assetsDir = '' } = {}) {
+  if (!maxPages) maxPages = assetsDir ? MAX_PAGES_STORED : MAX_PAGES;
   if (!fs.existsSync(file)) throw new PdfImportError(`file not found: ${file}`);
   const head = Buffer.alloc(5);
   const fd = fs.openSync(file, 'r');
@@ -121,6 +136,7 @@ export function convertPdf(file, { title = '', pages: pageSpec = '', maxBytes = 
   const warnings = textLayerWarnings(chosen, range.first);
 
   const docTitle = title || path.basename(file).replace(/\.pdf$/i, '');
+  if (assetsDir) return storedPdf(file, { range, chosen, count, words, warnings, docTitle, maxBytes, assetsDir, pageSpec });
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tdoc-pdf-'));
   try {
     let lastBytes = 0;
@@ -148,10 +164,59 @@ export function convertPdf(file, { title = '', pages: pageSpec = '', maxBytes = 
   }
 }
 
+// The pages as files in `assetsDir` (p-<n>.jpg), the HTML naming them as
+// pdf-pages/p-<n>.jpg. The words-only HTML must fit the version cap; the
+// images are rendered at the best step, and a page whose JPEG is over its
+// share of STORE_MAX_BYTES is drawn again lower, alone.
+function storedPdf(file, { range, chosen, count, words, warnings, docTitle, maxBytes, assetsDir, pageSpec }) {
+  const frame = Buffer.byteLength(documentHtml(docTitle, [])) + count;
+  let textBytes = frame;
+  chosen.forEach((p, i) => { textBytes += Buffer.byteLength(pageSection(range.first + i, p, STORED_PATH_SAMPLE, { lazy: true })); });
+  if (textBytes > maxBytes) {
+    const fit = Math.max(1, Math.floor((maxBytes - frame) / ((textBytes - frame) / count)));
+    throw new PdfImportError(`${path.basename(file)} has more text than one doc holds: ${count} page${count === 1 ? '' : 's'} of words come to about ${Math.round(textBytes / 1024)} KB, and a version holds ${Math.round(maxBytes / 1024)} KB. Publish about ${fit} page${fit === 1 ? '' : 's'} per doc with --pages (e.g. --pages ${range.first}-${range.first + fit - 1}).`);
+  }
+  fs.rmSync(assetsDir, { recursive: true, force: true });
+  fs.mkdirSync(assetsDir, { recursive: true });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tdoc-pdf-'));
+  const budget = storePageBudget(count);
+  let lowest = 0;
+  try {
+    const top = renderPages(file, range, STORE_RENDER_STEPS[0], path.join(tmp, 'img'));
+    const images = [];
+    const sections = [];
+    let total = 0;
+    for (let i = 0; i < chosen.length; i++) {
+      const n = range.first + i;
+      let img = top.get(n);
+      if (!img) throw new PdfImportError(`pdftoppm did not render page ${n}.`);
+      for (let s = 1; s < STORE_RENDER_STEPS.length && fs.statSync(img).size > budget; s++) {
+        img = renderPages(file, { first: n, last: n }, STORE_RENDER_STEPS[s], path.join(tmp, `p${n}`)).get(n);
+        if (!img) throw new PdfImportError(`pdftoppm did not render page ${n}.`);
+        lowest = Math.max(lowest, s);
+      }
+      const size = fs.statSync(img).size;
+      if (size > STORE_FILE_MAX) throw new PdfImportError(`page ${n} is too large an image even at ${STORE_RENDER_STEPS[STORE_RENDER_STEPS.length - 1].dpi} dpi (${Math.round(size / 1024)} KB; a page holds ${STORE_FILE_MAX / 1024 / 1024} MB).`);
+      total += size;
+      const name = `p-${n}.jpg`;
+      fs.copyFileSync(img, path.join(assetsDir, name));
+      images.push(path.join(assetsDir, name));
+      sections.push(pageSection(n, chosen[i], `${PAGES_DIR}/${name}`, { lazy: true }));
+    }
+    const html = documentHtml(docTitle, sections);
+    const step = STORE_RENDER_STEPS[lowest];
+    if (lowest) warnings.push(`some pages rendered at ${step.dpi} dpi to keep the doc's images under ${STORE_MAX_BYTES / 1024 / 1024} MB.`);
+    return { html, pages: count, first: range.first, words, step, warnings, bytes: Buffer.byteLength(html), stored: true, images, imageBytes: total };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 function main(argv) {
-  let title = '', pages = '', file = '', quiet = false, maxBytes = DEFAULT_MAX_BYTES;
+  let title = '', pages = '', file = '', quiet = false, maxBytes = DEFAULT_MAX_BYTES, assetsDir = '';
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--title') title = argv[++i] || '';
+    else if (argv[i] === '--assets-dir') assetsDir = argv[++i] || '';
     else if (argv[i] === '--pages') pages = argv[++i] || '';
     else if (argv[i] === '--max-bytes') maxBytes = Number(argv[++i]) || DEFAULT_MAX_BYTES;
     else if (argv[i] === '--quiet') quiet = true;
@@ -160,9 +225,9 @@ function main(argv) {
   const fail = (message) => { process.stderr.write(`tdoc-new: ${message}\n`); process.exit(1); };
   if (!file) fail('a PDF file is required');
   try {
-    const out = convertPdf(file, { title, pages, maxBytes });
+    const out = convertPdf(file, { title, pages, maxBytes, assetsDir });
     for (const w of out.warnings) process.stderr.write(`tdoc-new: ${w}\n`);
-    if (!quiet) process.stderr.write(`[tdoc-new] pdf: ${out.pages} page${out.pages === 1 ? '' : 's'} from page ${out.first}, ${out.words} words, ${out.step.dpi} dpi, ${Math.round(out.bytes / 1024)} KB\n`);
+    if (!quiet) process.stderr.write(`[tdoc-new] pdf: ${out.pages} page${out.pages === 1 ? '' : 's'} from page ${out.first}, ${out.words} words, ${out.step.dpi} dpi, ${Math.round(out.bytes / 1024)} KB${out.stored ? ` + ${Math.round(out.imageBytes / 1024)} KB of page images` : ''}\n`);
     process.stdout.write(out.html);
   } catch (error) {
     fail(error && error.name === 'PdfImportError' ? error.message : `could not import ${file}: ${error && error.message}`);
