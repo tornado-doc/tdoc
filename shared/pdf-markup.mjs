@@ -34,6 +34,14 @@ export function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// PDF text as HTML text. Escaped, and the two names the server's browser-save
+// check refuses anywhere in a document (worker browserSaveHtmlRefusal:
+// provider markup) get their hyphens as &#45;, so a PDF that merely mentions
+// them still saves. The text reads, selects and quotes the same.
+export function escapeText(s) {
+  return escapeHtml(s).replace(/data-tdoc-provider|tdoc-frame-probe/gi, (m) => m.replace(/-/g, '&#45;'));
+}
+
 // About how wide `text` sets in Helvetica/Arial, in ems: a little over, so
 // a line sized from it fits its box and justification spreads it to the
 // PDF's width (white-space: pre would otherwise let it run past the box).
@@ -71,7 +79,7 @@ export function pageSection(n, page, imageUri) {
     // The <br> is the line break a selection's text and the frame's text
     // model see between two lines: placed spans alone run their words
     // together ("quarter.Costs").
-    return `<span style="${style}">${escapeHtml(l.text)}</span><br>`;
+    return `<span style="${style}">${escapeText(l.text)}</span><br>`;
   });
   // The id is what a comment on the whole page (the section's hover pill, or
   // a box drawn on it) is anchored by; the server reads the page from it.
@@ -100,7 +108,7 @@ export function documentHtml(title, sections) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
+<title>${escapeText(title)}</title>
 <style>
 ${PDF_CSS}
 </style>

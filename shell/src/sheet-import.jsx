@@ -1,7 +1,7 @@
 import React, { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import { AppDialog } from './ui/dialog.jsx';
 import { AppButton } from './ui/button.jsx';
-import { createDocument, saveDocumentVersion } from './document/api.js';
+import { createDocument, deleteDocument, saveDocumentVersion } from './document/api.js';
 
 // Import a spreadsheet as a sheet doc: Create a doc → "Import a spreadsheet",
 // or a .csv / .tsv / .xlsx dropped on My docs. The file is read in the
@@ -31,7 +31,15 @@ export async function importSheetDocument(file, team) {
   const contents = kind === 'xlsx' || kind === 'csv' || kind === 'tsv' ? await readFile(file, kind) : {};
   const sheet = await importSheetFile({ name: file.name, size: file.size, ...contents }, { loadXlsx });
   const created = await createDocument(team || '');
-  const saved = await saveDocumentVersion(created.slug, created.version || 1, sheet.html);
+  let saved;
+  try {
+    saved = await saveDocumentVersion(created.slug, created.version || 1, sheet.html);
+  } catch (error) {
+    // Nothing was saved: the blank doc made for it goes to the Trash rather
+    // than sit in My docs as an empty "Untitled".
+    try { await deleteDocument(created.slug); } catch {}
+    throw error;
+  }
   return { url: saved.url || created.url, warnings: sheet.warnings, sheets: sheet.sheets.length };
 }
 
@@ -82,19 +90,23 @@ export function SheetImportDialog({ file, team, start = false, onClose }) {
 // The import dialog both file imports use (a spreadsheet here, a PDF in
 // pdf-import.jsx): the file, what it becomes, then Import -> working -> the
 // new doc opens, or the error in words. `importFile(onProgress)` resolves
-// { url }; `working(progress)` is the line while it runs.
+// { url, notice? }; `working(progress)` is the line while it runs. A
+// `notice` (some of the file could not be read) is said before the doc
+// opens, with Open doc, so it is not lost in the page change.
 export function FileImportDialog({ file, start = false, onClose, title, action, failedTitle, about, working, importFile, errorText: describe }) {
   const [state, setState] = useState(start ? 'working' : 'confirm');
   const [error, setError] = useState('');
   const [progress, setProgress] = useState(null);
+  const [done, setDone] = useState(null);
   const began = useRef(false);
   const run = useCallback(async () => {
     setState('working');
     setError('');
     setProgress(null);
     try {
-      const done = await importFile(setProgress);
-      location.href = done.url;
+      const made = await importFile(setProgress);
+      if (made.notice) { setDone(made); setState('done'); return; }
+      location.href = made.url;
     } catch (failure) {
       setError(describe(failure));
       setState('error');
@@ -107,9 +119,16 @@ export function FileImportDialog({ file, start = false, onClose, title, action, 
   return (
     <AppDialog
       open
-      onOpenChange={(open) => { if (!open && state !== 'working') onClose(); }}
+      onOpenChange={(open) => {
+        if (open) return;
+        // The doc is made: closing the notice goes to it, like Open doc.
+        if (state === 'done') location.href = done.url;
+        else if (state !== 'working') onClose();
+      }}
       title={state === 'error' ? failedTitle : title}
-      actions={(
+      actions={state === 'done' ? (
+        <AppButton variant="primary" className="primary" onClick={() => { location.href = done.url; }}>Open doc</AppButton>
+      ) : (
         <>
           <AppButton onClick={onClose} disabled={state === 'working'}>Cancel</AppButton>
           {state === 'error' ? null : (
@@ -121,7 +140,7 @@ export function FileImportDialog({ file, start = false, onClose, title, action, 
       )}
     >
       <p className="sheet-import-file"><b>{file.name}</b> <span className="muted">{size}</span></p>
-      {state === 'error' ? <p className="sheet-import-error" role="alert">{error}</p> : (
+      {state === 'done' ? <p role="status">{done.notice}</p> : state === 'error' ? <p className="sheet-import-error" role="alert">{error}</p> : (
         <p className="muted" aria-live="polite">{state === 'working' ? working(progress) : about}</p>
       )}
     </AppDialog>

@@ -8,6 +8,9 @@
 //     runs under the CSP with no violation;
 //   - a PDF dropped on My docs: the hint, "Import PDF", then the doc;
 //   - a file named .pdf that is not one: the dialog says so, no doc;
+//   - Chinese in a non-embedded font (UniGB-UCS2-H): 中文文档 in the text
+//     layer, its CMap chunk fetched only then; a 14400 pt page renders on a
+//     canvas of at most 4096 px;
 //   - flag off: no "Import a PDF" row.
 // Screenshots for the PR: TDOC_TEST_SCREENSHOTS=<dir>.
 // Run with: node test/pdf-import-ui.test.js
@@ -17,7 +20,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { root: tmp } = require('./helpers/temp-dirs');
 const { requirePlaywrightOrSkip, reservePort } = require('./helpers/fixture-server');
-const { makePdf } = require('./helpers/make-pdf');
+const { makePdf, makeCjkPdf } = require('./helpers/make-pdf');
 const { chromium } = requirePlaywrightOrSkip('pdf-import-ui.test.js');
 const SHOTS = process.env.TDOC_TEST_SCREENSHOTS || '';
 const ROOT = path.join(__dirname, '..');
@@ -63,6 +66,10 @@ function spanBoxes(html) {
   const pdfBytes = makePdf(PAGES);
   const reportPdf = path.join(files, 'report.pdf');
   fs.writeFileSync(reportPdf, pdfBytes);
+  const cjkPdf = path.join(files, '中文.pdf');
+  fs.writeFileSync(cjkPdf, makeCjkPdf('UniGB-UCS2-H'));
+  const hugePdf = path.join(files, 'poster.pdf');
+  fs.writeFileSync(hugePdf, makePdf([['A poster', 'fourteen thousand points wide']], { width: 14400, height: 14400 }));
 
   const port = await reservePort();
   const server = spawn(process.execPath, [path.join(ROOT, 'server', 'server.js')], {
@@ -86,7 +93,11 @@ function spanBoxes(html) {
     const pdfRequests = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (/Content Security Policy|Refused to/i.test(m.text())) csp.push(m.text()); });
-    page.on('request', (r) => { if (/\/assets\/pdf(\.worker)?[.-]/.test(r.url())) pdfRequests.push(r.url()); });
+    const cmapRequests = [];
+    page.on('request', (r) => {
+      if (/\/assets\/pdf(\.worker)?[.-]/.test(r.url())) pdfRequests.push(r.url());
+      if (/\/assets\/(UniGB|Adobe-GB1)-/.test(r.url())) cmapRequests.push(r.url());
+    });
     const frameLoc = () => page.frameLocator('iframe[aria-label="Document content"]');
     const docFrame = () => page.frames().find((f) => f.url().includes('/frame'));
     const slugOf = () => new URL(page.url()).pathname.split('/')[2];
@@ -194,6 +205,68 @@ function spanBoxes(html) {
       assert(fs.readdirSync(docs).length === before, 'no doc made');
       await failed.getByRole('button', { name: 'Cancel' }).click();
       await failed.waitFor({ state: 'detached' });
+    });
+
+    await test('Chinese in a non-embedded font: 中文文档 is in the text layer; its CMaps load only for it', async () => {
+      assert(!cmapRequests.length, `no CMap before a CJK PDF: ${cmapRequests}`);
+      await page.goto(`${base}/`);
+      await page.getByRole('button', { name: 'New', exact: true }).waitFor();
+      await page.setInputFiles('[data-testid="pdf-import-input"]', cjkPdf);
+      await page.waitForURL(/\/d\/[^/]+\/v\/\d+/, { timeout: 30000 });
+      await frameLoc().locator('section.tdoc-pdf-page').first().waitFor({ timeout: 15000 });
+      const html = stored(slugOf());
+      assert(html.includes('>中文文档</span><br>') && html.includes('>ascii line</span><br>'), 'the Chinese words are in the doc');
+      assert(cmapRequests.some((u) => /UniGB-UCS2-H/.test(u)) && cmapRequests.some((u) => /Adobe-GB1-UCS2/.test(u)), `CMaps fetched: ${cmapRequests}`);
+      assert(metaOf(slugOf()).title === '中文', 'named after the file');
+      // The page image has the characters too: the top of the page is not blank.
+      const inked = await docFrame().evaluate(async () => {
+        const img = document.querySelector('#pdf-page-1 img');
+        await img.decode();
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth; c.height = img.naturalHeight;
+        const g = c.getContext('2d');
+        g.drawImage(img, 0, 0);
+        // 中文文档 sits at x 72-168 pt, y 68-98 pt from the top.
+        const k = img.naturalWidth / 612;
+        const d = g.getImageData(Math.round(72 * k), Math.round(66 * k), Math.round(96 * k), Math.round(34 * k)).data;
+        let dark = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] < 128) dark++;
+        return dark;
+      });
+      assert(inked > 200, `the characters are drawn on the page image (${inked} dark pixels)`);
+      assert(!csp.length, `no CSP violation: ${csp.join(' | ')}`);
+      await shot(page, 'pdf-doc-cjk-desktop');
+    });
+
+    await test('text pdf.js cannot read (a CMap not bundled): the dialog says so before the doc opens', async () => {
+      await page.goto(`${base}/`);
+      await page.getByRole('button', { name: 'New', exact: true }).waitFor();
+      const b64 = makeCjkPdf('90ms-RKSJ-H').toString('base64');
+      await page.evaluate((data) => {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+        const dt = new DataTransfer();
+        dt.items.add(new File([bytes], 'sjis.pdf', { type: 'application/pdf' }));
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      }, b64);
+      const dialog = page.getByRole('dialog', { name: 'Import PDF' });
+      await dialog.getByRole('button', { name: 'Import PDF' }).click();
+      await dialog.getByRole('status').filter({ hasText: "Some text in this PDF couldn't be read; it may be missing from the pages." }).waitFor({ timeout: 30000 });
+      await shot(page, 'hub-import-pdf-notice-desktop');
+      await dialog.getByRole('button', { name: 'Open doc' }).click();
+      await page.waitForURL(/\/d\/[^/]+\/v\/\d+/, { timeout: 15000 });
+      assert(stored(slugOf()).includes('>ascii line</span><br>'), 'the rest of the page imported');
+    });
+
+    await test('a 14400 pt page imports on a capped canvas (at most 4096 px a side)', async () => {
+      await page.goto(`${base}/`);
+      await page.getByRole('button', { name: 'New', exact: true }).waitFor();
+      await page.setInputFiles('[data-testid="pdf-import-input"]', hugePdf);
+      await page.waitForURL(/\/d\/[^/]+\/v\/\d+/, { timeout: 60000 });
+      await frameLoc().locator('#pdf-page-1 img').waitFor({ timeout: 15000 });
+      const img = await docFrame().evaluate(async () => { const el = document.querySelector('#pdf-page-1 img'); await el.decode(); return { w: el.naturalWidth, h: el.naturalHeight }; });
+      assert(img.w <= 4096 && img.h <= 4096 && img.w * img.h <= 16e6 && img.w > 1000, JSON.stringify(img));
+      assert(stored(slugOf()).includes('>fourteen thousand points wide</span><br>'), 'its words');
+      assert(!errors.length, errors.join('\n'));
     });
 
     await test('the doc on a phone: pages fit the width, words over them', async () => {

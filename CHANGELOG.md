@@ -18,6 +18,10 @@ file and `.claude-plugin/plugin.json`.
   one 2 MB version, the resolution stepping down from 110 to 60 dpi to fit;
   a PDF that cannot fit is refused with about how many pages would. Files
   over 50 MB, password-protected and broken PDFs are refused in the dialog.
+  Chinese, Japanese and Korean text in fonts the PDF does not embed is read
+  through bundled CMaps (loaded only when a PDF asks for one); text pdf.js
+  still cannot read is reported in the dialog rather than dropped silently.
+  Huge pages render on a canvas capped at 4096 px a side (16 MP).
 
 - **Comment on a region of a PDF page.** On a doc made with `--from-pdf`, a
   drag that starts off the page's words draws a box (long-press then drag on

@@ -9,14 +9,21 @@
 //   - limits: not a PDF, over 50 pages, a file over 50 MB, and a PDF too big
 //     for one version even at the lowest resolution are refused with what to
 //     do; a big one steps the resolution down and says so;
-//   - the pdf.js build the shell bundles has no eval path.
+//   - CJK text in non-embedded fonts (predefined CMaps: UniGB-UCS2-H,
+//     GBK-EUC-H, Identity-H) is read through the bundled CMaps; a CMap that
+//     is not there says "Some text … couldn't be read" instead of dropping
+//     the text silently;
+//   - a huge page (14400 pt) renders on a capped canvas; a page pdf.js cannot
+//     read or draw is one sentence; a failed save sends the blank doc to the
+//     Trash; PDF text naming provider markup still saves;
+//   - the pdf.js the shell ships (the built chunks) has no eval path.
 // Run with: node test/pdf-import.test.js
 const assert = require('assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { root } = require('./helpers/temp-dirs');
-const { makePdf } = require('./helpers/make-pdf');
+const { makePdf, makeCjkPdf } = require('./helpers/make-pdf');
 
 const ROOT = path.join(__dirname, '..');
 const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v'], { stdio: 'ignore' }).error);
@@ -32,9 +39,22 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
 
   // pdf.js in node: the fake worker, no canvas. `render` stands in for the
   // canvas: a JPEG-sized data: URI per page that shrinks with the step.
-  const nodeLoad = async () => ({
+  // The CMaps the shell bundles: the file names its glob patterns
+  // (shell/src/pdf-cmaps.js) match in pdfjs-dist/cmaps, read from disk.
+  const cmapDir = path.join(ROOT, 'node_modules/pdfjs-dist/cmaps');
+  const globs = [...fs.readFileSync(path.join(ROOT, 'shell/src/pdf-cmaps.js'), 'utf8').matchAll(/'\.\.\/\.\.\/node_modules\/pdfjs-dist\/cmaps\/([^']+)'/g)].map((m) => new RegExp(`^${m[1].replace(/[.]/g, '\\.').replace(/\*/g, '.*')}$`));
+  const bundled = fs.existsSync(cmapDir) ? fs.readdirSync(cmapDir).filter((f) => globs.some((g) => g.test(f))) : [];
+  class DiskCMaps {
+    async fetch({ kind, filename }) {
+      if (kind !== 'cMapUrl' || !bundled.includes(filename)) throw new Error(`not bundled: ${filename}`);
+      return new Uint8Array(fs.readFileSync(path.join(cmapDir, filename)));
+    }
+  }
+  class NoCMaps { async fetch({ filename }) { throw new Error(`not bundled: ${filename}`); } }
+  const nodeLoad = async (CMaps = DiskCMaps) => ({
     pdfjs: { ...pdfjs, PDFWorker: class { destroy() {} }, getDocument: (src) => pdfjs.getDocument({ ...src, worker: undefined, verbosity: 0 }) },
     PdfWorker: class { terminate() {} },
+    CMaps,
   });
   const renderOf = (bytesAt) => async (_page, step) => `data:image/jpeg;base64,${'A'.repeat(bytesAt(step))}`;
   const smallRender = renderOf(() => 8);
@@ -184,12 +204,91 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
     });
   }
 
-  console.log('PDF import: the bundled pdf.js');
-  await t('the legacy build the shell loads has no eval path (no eval(, no new Function()', async () => {
-    for (const file of ['pdf.min.mjs', 'pdf.worker.min.mjs']) {
-      const p = path.join(ROOT, 'node_modules/pdfjs-dist/legacy/build', file);
-      if (!fs.existsSync(p)) { console.log(`    (skipped ${file}: npm ci)`); continue; }
-      const src = fs.readFileSync(p, 'utf8');
+  if (pdfjs) {
+    console.log('PDF import: CJK text');
+    await t('the bundle has the Chinese CMaps, and the Japanese and Korean UCS-2 ones', async () => {
+      for (const f of ['UniGB-UCS2-H.bcmap', 'GBK-EUC-H.bcmap', 'GB-EUC-H.bcmap', 'UniCNS-UCS2-H.bcmap', 'ETen-B5-H.bcmap', 'B5pc-H.bcmap', 'Adobe-GB1-UCS2.bcmap', 'Adobe-CNS1-UCS2.bcmap', 'Adobe-Japan1-UCS2.bcmap', 'Adobe-Korea1-UCS2.bcmap', 'UniJIS-UCS2-H.bcmap', 'UniKS-UCS2-H.bcmap']) {
+        assert.ok(bundled.includes(f), f);
+      }
+      assert.ok(!bundled.includes('Adobe-Japan1-0.bcmap') && bundled.length < 80, `${bundled.length} files`);
+    });
+    for (const enc of ['UniGB-UCS2-H', 'GBK-EUC-H']) {
+      await t(`${enc} (non-embedded STSong-Light): 中文文档 is in the text layer, no notice`, async () => {
+        const out = await IMP.pdfFileToDocHtml(fileOf(`cjk-${enc}.pdf`, makeCjkPdf(enc)), { load: () => nodeLoad(), render: smallRender });
+        assert.ok(out.html.includes('>中文文档</span><br>'), out.html.slice(out.html.indexOf('tdoc-pdf-text'), out.html.indexOf('tdoc-pdf-text') + 400));
+        assert.ok(out.html.includes('>ascii line</span><br>'));
+        assert.equal(out.notice, '');
+      });
+    }
+    await t('Identity-H on Adobe-GB1 with no ToUnicode: read through Adobe-GB1-UCS2', async () => {
+      const out = await IMP.pdfFileToDocHtml(fileOf('cjk-identity.pdf', makeCjkPdf('Identity-H')), { load: () => nodeLoad(), render: smallRender });
+      const first = /<span style="[^"]*">([^<]*)<\/span><br>/.exec(out.html)[1];
+      assert.match(first, /^[\u4e00-\u9fff]{4}$/, first);
+      assert.equal(out.notice, '');
+    });
+    await t('a CMap that is not bundled: the import says some text could not be read', async () => {
+      const out = await IMP.pdfFileToDocHtml(fileOf('cjk.pdf', makeCjkPdf('UniGB-UCS2-H')), { load: () => nodeLoad(NoCMaps), render: smallRender });
+      assert.ok(!out.html.includes('中文文档'));
+      assert.equal(out.notice, IMP.UNREAD_TEXT_NOTICE);
+      assert.match(out.notice, /couldn't be read; it may be missing from the pages/);
+    });
+
+    console.log('PDF import: pages that are too big or broken');
+    await t('a 14400 pt page renders on a canvas of at most 4096 px a side and 16 MP; a Letter page keeps its dpi', async () => {
+      const s = IMP.renderScale(14400, 14400, 110);
+      assert.ok(14400 * s <= IMP.MAX_CANVAS_SIDE + 0.001 && (14400 * s) ** 2 <= IMP.MAX_CANVAS_PIXELS + 1, String(s));
+      const wide = IMP.renderScale(14400, 200, 110);
+      assert.ok(14400 * wide <= IMP.MAX_CANVAS_SIDE + 0.001);
+      assert.equal(IMP.renderScale(612, 792, 110), 110 / 72);
+      // And end to end: the huge page imports, its words placed as on any page.
+      let asked = null;
+      const big = makePdf([['A very large page', 'with two lines']], { width: 14400, height: 14400 });
+      const out = await IMP.pdfFileToDocHtml(fileOf('huge.pdf', big), { load: () => nodeLoad(), render: async (page, step) => { const v = page.getViewport({ scale: 1 }); asked = IMP.renderScale(v.width, v.height, step.dpi) * v.width; return 'data:image/jpeg;base64,AAAA'; } });
+      assert.ok(asked <= IMP.MAX_CANVAS_SIDE, String(asked));
+      assert.match(out.html, /aspect-ratio:14400\/14400/);
+      assert.ok(out.html.includes('>A very large page</span><br>'));
+    });
+    await t('a page pdf.js cannot draw: one plain sentence, not its internals', async () => {
+      const render = async () => { throw new Error('Invalid canvas size: 22000x22000 (internal)'); };
+      await assert.rejects(IMP.pdfFileToDocHtml(fileOf('r.pdf', makePdf([['one'], ['two']])), { load: () => nodeLoad(), render }),
+        (e) => e.name === 'PdfImportError' && e.message === 'Page 1 of r.pdf could not be read. The PDF may be damaged; try saving a fresh copy from the app that made it.');
+    });
+    await t('PDF text that names provider markup is written so the browser save takes it, and still reads the same', async () => {
+      const out = await IMP.pdfFileToDocHtml(fileOf('x.pdf', makePdf([["see data-tdoc-provider and id='tdoc-frame-probe'"]])), { load: () => nodeLoad(), render: smallRender });
+      // worker browserSaveHtmlRefusal's test, verbatim.
+      assert.ok(!/data-tdoc-provider|id=["']tdoc-frame-probe["']/i.test(out.html));
+      assert.ok(out.html.includes('see data&#45;tdoc&#45;provider and id=\'tdoc&#45;frame&#45;probe\''), out.html.match(/<span[^>]*>see[^<]*/)[0]);
+    });
+
+    console.log('PDF import: the publish');
+    await t('a save that fails sends the blank doc to the Trash, and the error comes through', async () => {
+      const calls = [];
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async (url, options = {}) => {
+        calls.push(`${options.method || 'GET'} ${String(url).split('?')[0]}`);
+        const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
+        if (String(url).startsWith('/api/doc/create')) return json(200, { ok: true, slug: 'd1', version: 1, url: '/d/d1/v/1?edit=1' });
+        if (String(url).startsWith('/api/doc/versions')) return json(413, { error: 'payload_too_large' });
+        if (String(url).startsWith('/api/doc?')) return json(200, { ok: true });
+        return json(404, {});
+      };
+      try {
+        await assert.rejects(IMP.importPdfDocument(fileOf('r.pdf', makePdf([['one']])), '', { load: () => nodeLoad(), render: smallRender }),
+          (e) => IMP.pdfErrorText(e) === 'This PDF is larger than a doc can be. Split it into smaller parts and import each.');
+      } finally { globalThis.fetch = realFetch; }
+      assert.deepEqual(calls, ['POST /api/doc/create', 'POST /api/doc/versions', 'DELETE /api/doc']);
+    });
+  }
+
+  console.log('PDF import: the pdf.js the shell ships');
+  await t('the built pdf.js chunk and its worker have no eval path (no eval(, no new Function()', async () => {
+    const dir = path.join(ROOT, 'server/runtime/assets');
+    const shipped = fs.readdirSync(dir).filter((f) => /^pdf(\.worker\.min)?-[\w-]+\.js$/.test(f) && !/^pdf-(markup|cmaps)-/.test(f));
+    // The library chunk, the worker's loader and the worker itself.
+    assert.ok(shipped.filter((f) => /^pdf-/.test(f)).length === 1 && shipped.filter((f) => /^pdf\.worker/.test(f)).length === 2, shipped.join());
+    assert.ok(shipped.some((f) => fs.statSync(path.join(dir, f)).size > 1e6), 'the worker is among them');
+    for (const file of shipped) {
+      const src = fs.readFileSync(path.join(dir, file), 'utf8');
       assert.ok(!/\beval\s*\(/.test(src), `${file}: eval(`);
       assert.ok(!/new Function\s*\(/.test(src), `${file}: new Function(`);
     }

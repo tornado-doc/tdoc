@@ -1,4 +1,4 @@
-import { createDocument, renameDocument, saveDocumentVersion } from './document/api.js';
+import { createDocument, deleteDocument, renameDocument, saveDocumentVersion } from './document/api.js';
 
 // Import a PDF as a doc (flag pdfImport): the conversion and the publish.
 // The dialog and the file chooser are pdf-import.jsx.
@@ -33,14 +33,34 @@ export function isPdfFile(file) {
 
 // pdf.js's legacy build: the modern one needs this year's browsers (it calls
 // Map.prototype.getOrInsertComputed unpolyfilled). The parser runs in a
-// module worker that Vite builds next to the chunk, on this origin.
+// classic Web Worker that Vite builds next to the chunk, on this origin.
+// CMaps for CJK text come from pdf-cmaps.js, loaded per file on demand.
 async function loadPdfjs() {
-  const [pdfjs, worker] = await Promise.all([
+  const [pdfjs, worker, cmaps] = await Promise.all([
     import('pdfjs-dist/legacy/build/pdf.mjs'),
     import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?worker'),
+    import('./pdf-cmaps.js'),
   ]);
-  return { pdfjs, PdfWorker: worker.default };
+  return { pdfjs, PdfWorker: worker.default, CMaps: cmaps.BundledCMaps };
 }
+
+// The most a page canvas may be: 4096 px on its longer side and 16 million
+// pixels in all. A page's own size (a huge MediaBox, a UserUnit) would
+// otherwise ask for a canvas tens of thousands of pixels wide: the browser
+// refuses it, or it costs a gigabyte a pass. Such a page renders smaller.
+export const MAX_CANVAS_SIDE = 4096;
+export const MAX_CANVAS_PIXELS = 16e6;
+// The render scale for a page `width` x `height` points at `dpi`.
+export function renderScale(width, height, dpi) {
+  const w = Math.max(1, Number(width) || 1);
+  const h = Math.max(1, Number(height) || 1);
+  return Math.min(dpi / 72, MAX_CANVAS_SIDE / Math.max(w, h), Math.sqrt(MAX_CANVAS_PIXELS / (w * h)));
+}
+
+// Said once in the dialog when pdf.js could not read a font (a CMap that is
+// not bundled, a broken font): that text is missing from the page image and
+// from the words.
+export const UNREAD_TEXT_NOTICE = 'Some text in this PDF couldn\'t be read; it may be missing from the pages.';
 
 const KB = (n) => `${Math.round(n / 1024)} KB`;
 const MB = (n) => `${Math.round(n / 1024 / 1024)} MB`;
@@ -55,7 +75,8 @@ function blobToDataUri(blob) {
 }
 
 async function renderPageJpeg(page, step) {
-  const viewport = page.getViewport({ scale: step.dpi / 72 });
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: renderScale(base.width, base.height, step.dpi) });
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.ceil(viewport.width));
   canvas.height = Math.max(1, Math.ceil(viewport.height));
@@ -77,7 +98,8 @@ async function renderPageJpeg(page, step) {
 const utf8 = (s) => new TextEncoder().encode(s).byteLength;
 
 // The whole conversion, in the browser. Returns { html, title, pages, words,
-// step, warnings, bytes }. `onProgress({ page, pages, pass })` follows the
+// step, warnings, notice, bytes }; `notice` is UNREAD_TEXT_NOTICE when a font
+// could not be read, else ''. `onProgress({ page, pages, pass })` follows the
 // rendering; `load` (pdf.js) and `render` (a page -> a JPEG data: URI) are
 // for a test to pass its own.
 export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, onProgress = () => {}, load = loadPdfjs, render = renderPageJpeg } = {}) {
@@ -93,7 +115,19 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
   const head = new TextDecoder('latin1').decode(bytes.subarray(0, 1024));
   if (!head.includes('%PDF-')) throw new M.PdfImportError(`${name} is not a PDF.`, 'not_pdf');
 
-  const { pdfjs, PdfWorker } = await load();
+  const { pdfjs, PdfWorker, CMaps } = await load();
+  // CMaps asked for and not had: that font's text is lost (UNREAD_TEXT_NOTICE).
+  const missed = new Set();
+  const Tracked = CMaps ? class {
+    constructor(options) { this.inner = new CMaps(options); }
+    async fetch(request) {
+      try { return await this.inner.fetch(request); } catch (error) {
+        // Standard font data is not shipped either; pdf.js uses system fonts then.
+        if (request && request.kind === 'cMapUrl') missed.add(String(request.filename));
+        throw error;
+      }
+    }
+  } : null;
   const port = new PdfWorker();
   const worker = new pdfjs.PDFWorker({ port });
   let task = null;
@@ -109,11 +143,13 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
         isEvalSupported: false,
         useWasm: false,
         stopAtErrors: false,
+        // CMaps from the bundle (pdf-cmaps.js), handed over by name.
+        ...(Tracked ? { cMapUrl: 'cmaps/', cMapPacked: true, BinaryDataFactory: Tracked } : {}),
       });
       pdf = await task.promise;
     } catch (error) {
       if (error && error.name === 'PasswordException') throw new M.PdfImportError(`${name} is password-protected. Save a copy without the password, then import that.`, 'password');
-      throw new M.PdfImportError(`${name} could not be read as a PDF${error && error.message ? ` (${error.message})` : ''}.`, 'unreadable');
+      throw new M.PdfImportError(`${name} could not be read as a PDF. It may be damaged; try saving a fresh copy from the app that made it.`, 'unreadable');
     }
     const count = pdf.numPages;
     if (!count) throw new M.PdfImportError(`${name} has no pages.`, 'unreadable');
@@ -125,11 +161,15 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
     const pages = [];
     const handles = [];
     for (let n = 1; n <= count; n++) {
-      const page = await pdf.getPage(n);
-      handles.push(page);
-      const viewport = page.getViewport({ scale: 1 });
-      const content = await page.getTextContent();
-      pages.push({ width: viewport.width, height: viewport.height, lines: M.linesFromTextItems(content.items, content.styles, viewport.transform) });
+      try {
+        const page = await pdf.getPage(n);
+        handles.push(page);
+        const viewport = page.getViewport({ scale: 1 });
+        const content = await page.getTextContent();
+        pages.push({ width: viewport.width, height: viewport.height, lines: M.linesFromTextItems(content.items, content.styles, viewport.transform) });
+      } catch (error) {
+        throw unreadablePage(M, name, n, error);
+      }
     }
     const words = M.countWords(pages);
     const warnings = M.textLayerWarnings(pages, 1);
@@ -147,7 +187,8 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
       let over = false;
       for (let i = 0; i < count; i++) {
         onProgress({ page: i + 1, pages: count, pass: s });
-        const uri = await render(handles[i], step);
+        let uri;
+        try { uri = await render(handles[i], step); } catch (error) { throw unreadablePage(M, name, i + 1, error); }
         const section = M.pageSection(i + 1, pages[i], uri);
         total += utf8(section);
         sections.push(section);
@@ -156,7 +197,8 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
       if (!over) {
         const html = M.documentHtml(docTitle, sections);
         if (s > 0) warnings.push(`pages rendered at ${step.dpi} dpi to fit one version (${KB(limitBytes)}).`);
-        return { html, title: docTitle, pages: count, words, step, warnings, bytes: utf8(html) };
+        const notice = missed.size || fontFailed(handles) ? UNREAD_TEXT_NOTICE : '';
+        return { html, title: docTitle, pages: count, words, step, warnings, notice, bytes: utf8(html) };
       }
     }
     // Even the lowest step is over: say about how many pages would fit.
@@ -171,16 +213,43 @@ export async function pdfFileToDocHtml(file, { title = '', maxBytes, maxPages, o
   }
 }
 
-export async function importPdfDocument(file, team, { onProgress } = {}) {
-  const made = await pdfFileToDocHtml(file, { onProgress });
+// A page pdf.js could not read or draw: one sentence, not its internals.
+function unreadablePage(M, name, n, error) {
+  if (error && error.name === 'PdfImportError') return error;
+  return new M.PdfImportError(`Page ${n} of ${name} could not be read. The PDF may be damaged; try saving a fresh copy from the app that made it.`, 'unreadable');
+}
+
+// A font pdf.js failed to load is kept among the document's shared objects
+// as its error (a string) instead of a font; drawn pages have asked for
+// every font they use by now.
+function fontFailed(handles) {
+  const objs = handles[0] && handles[0].commonObjs;
+  if (!objs || typeof objs[Symbol.iterator] !== 'function') return false;
+  try {
+    for (const [, data] of objs) if (typeof data === 'string' || data instanceof Error) return true;
+  } catch {}
+  return false;
+}
+
+// `convert` passes through to pdfFileToDocHtml (onProgress; a test's load/render).
+export async function importPdfDocument(file, team, convert = {}) {
+  const made = await pdfFileToDocHtml(file, convert);
   const created = await createDocument(team || '');
-  const saved = await saveDocumentVersion(created.slug, created.version || 1, made.html);
+  let saved;
+  try {
+    saved = await saveDocumentVersion(created.slug, created.version || 1, made.html);
+  } catch (error) {
+    // Nothing of the PDF was saved: the blank doc made for it goes to the
+    // Trash rather than sit in My docs as an empty "Untitled".
+    try { await deleteDocument(created.slug); } catch {}
+    throw error;
+  }
   // A blank doc is titled from its first heading; a PDF has none, so it is
   // named after the file. A failed rename leaves "Untitled", not a failed
   // import: the doc is there.
   // Titles hold 120 characters (worker /api/doc/title).
   try { await renameDocument(created.slug, [...made.title].slice(0, 120).join('').trim()); } catch {}
-  return { url: saved.url || created.url, warnings: made.warnings, pages: made.pages, words: made.words };
+  return { url: saved.url || created.url, notice: made.notice, warnings: made.warnings, pages: made.pages, words: made.words };
 }
 
 export function pdfErrorText(error) {
