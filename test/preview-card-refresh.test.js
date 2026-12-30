@@ -191,14 +191,15 @@ const { loadWorker, makeEnv, req, issue } = require('./helpers/worker-harness.js
   // A doc that keeps failing steps aside instead of holding a slot forever.
   for (let i = 0; i < 6; i++) await seed(`fail-${i}`, { owner: ann });
   for (let i = 0; i < 6; i++) await env.DOCS.delete(`docs/fail-${i}/v1/index.html`);
-  await seed('behind', { owner: ann });
+  // Named to sort after the failing docs (KV lists in key order).
+  await seed('zz-behind', { owner: ann });
   await me();
   const stamped = (await record('fail-0')).preview;
   assert.equal(stamped.image, oldUrl('fail-0'), 'no HTML to draw from: the working card stays');
   assert.ok(stamped.image_fill_failed_at);
   const stamps = await Promise.all(Array.from({ length: 6 }, async (_, i) => (await record(`fail-${i}`)).preview.image_fill_failed_at));
   await me();
-  assert.deepEqual(queued.map((job) => job.slug), ['behind'], 'failing docs do not block the docs behind them');
+  assert.deepEqual(queued.map((job) => job.slug), ['zz-behind'], 'failing docs do not block the docs behind them');
   assert.deepEqual(await Promise.all(Array.from({ length: 6 }, async (_, i) => (await record(`fail-${i}`)).preview.image_fill_failed_at)), stamps,
     'and a reload does not retry them');
   await runQueue();

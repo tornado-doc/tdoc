@@ -223,7 +223,9 @@ const ROBOTS_META = /<meta name="robots" content="noindex[^"]*">/;
     const res = await mig.runMigration(kv, { account: 'acct_2', write: true });
     assert(snapshot() === before, '--account wrote');
     assert(res.write === false && res.counts.docs === 3, JSON.stringify(res.counts));
-    assert(JSON.stringify(res.by_visibility) === JSON.stringify({ public: 1, private: 1, 'unlisted (sign-in required)': 1 }), JSON.stringify(res.by_visibility));
+    // Counts, in whatever order the docs were listed (KV lists by key).
+    const sorted = (o) => JSON.stringify(Object.fromEntries(Object.entries(o).sort()));
+    assert(sorted(res.by_visibility) === sorted({ public: 1, private: 1, 'unlisted (sign-in required)': 1 }), JSON.stringify(res.by_visibility));
     assert(res.plan.length === 1 && res.plan[0].slug === 'm-acct-public' && res.plan[0].action === 'move to unlisted', JSON.stringify(res.plan));
   });
 

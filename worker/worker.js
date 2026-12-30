@@ -1704,11 +1704,15 @@ async function restoreTrashFolder(env, session, team, scope, entry) {
 // Erase a trashed folder's docs, then the folder. `limit` bounds the docs
 // erased in one go; the entry stays (and is found again) until none are left.
 // `canStart`: asked before each doc (the cron's subrequest budget); false
-// stops the folder there, unfinished, as the limit does.
-async function purgeTrashFolder(env, scope, entry, { session = null, team = null, now = null, limit = Infinity, facets = null, canStart = null } = {}) {
+// stops the folder there, unfinished, as the limit does. `attempt` (the
+// cron's): runs one doc's purge and says whether it went; a doc that failed
+// leaves the folder unfinished, and `skip` names docs not to try now.
+async function purgeTrashFolder(env, scope, entry, { session = null, team = null, now = null, limit = Infinity, facets = null, canStart = null, attempt = null, skip = null } = {}) {
   const purged = [];
+  let failed = false;
   const slugs = await trashFolderDocs(env, facets || entry.facets || (session ? trashFacetsFor(env, session, team) : []), entry);
   for (const slug of slugs) {
+    if (skip && skip(slug)) { failed = true; continue; }
     const record = await loadDocRecord(env, slug);
     if (!isTrashedMeta(record) || record.trashed_with !== entry.id) continue;
     // From Trash by hand: only what this session could delete. By the clock:
@@ -1716,12 +1720,27 @@ async function purgeTrashFolder(env, scope, entry, { session = null, team = null
     if (session && trashAccessFor(env, session, record) !== 'manage') continue;
     if (now != null && !trashExpired(record.trashed_at, now)) continue;
     if (purged.length >= limit || (canStart && !canStart())) return { purged, done: false };
+    if (attempt) {
+      if (await attempt(slug, () => purgeTrashedDoc(env, slug))) purged.push(slug);
+      else failed = true;
+      continue;
+    }
     await purgeTrashedDoc(env, slug);
     purged.push(slug);
   }
+  if (failed) return { purged, done: false };
   await env.META.delete(trashFolderKey(scope, entry.id));
   return { purged, done: true };
 }
+
+// A doc whose scheduled purge failed is tried again only after a while
+// (trashretry:<slug>, its metadata { until, fails }: an hour, doubling to a
+// day), so one doc that always fails cannot hold the head of the queue.
+const TRASH_RETRY_PREFIX = 'trashretry:';
+const TRASH_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
+// Expired docs waiting longer than this past their purge time: logged as a
+// backlog warning (the purge is not keeping up).
+const TRASH_BACKLOG_WARN_MS = 6 * 60 * 60 * 1000;
 
 // The scheduled purge: every trashed doc and folder whose days are up, a
 // bounded batch per run (the next run takes the rest), oldest first. The
@@ -1730,10 +1749,10 @@ async function purgeTrashFolder(env, scope, entry, { session = null, team = null
 // subrequests as well: a doc is started only while the run's calls so far
 // plus the dearest doc yet (at least TRASH_DOC_SUBREQUESTS) fit, so the run
 // stops between docs. A doc cut short anyway (an error, the platform's own
-// limit) stays in Trash, and its marker, oldest, makes it the next run's
-// first (see deleteDocEverywhere).
+// limit) stays in Trash and is tried again (see deleteDocEverywhere); one
+// that fails is logged, set back (TRASH_RETRY_PREFIX), and the run goes on.
 async function purgeExpiredTrash(env, now = Date.now(), { limit = TRASH_PURGE_BATCH, used = null, maxOps = TRASH_CRON_SUBREQUESTS } = {}) {
-  const out = { docs: [], folders: [], more: false };
+  const out = { docs: [], folders: [], failed: [], more: false, waiting: 0, oldest: null };
   if (!env || !env.META) return out;
   const start = used ? used() : 0;
   let dearest = TRASH_DOC_SUBREQUESTS;
@@ -1759,9 +1778,26 @@ async function purgeExpiredTrash(env, now = Date.now(), { limit = TRASH_PURGE_BA
     } while (cursor);
     return keys;
   };
+  const retry = new Map();
+  for (const k of await listAll(TRASH_RETRY_PREFIX)) retry.set(k.name.slice(TRASH_RETRY_PREFIX.length), k.metadata || {});
+  const later = (slug) => retry.has(slug) && Number(retry.get(slug).until) > now;
+  const attempt = async (slug, fn) => {
+    try {
+      await fn();
+      if (retry.has(slug)) await env.META.delete(TRASH_RETRY_PREFIX + slug).catch(() => {});
+      return true;
+    } catch (error) {
+      const fails = (Number(retry.get(slug) && retry.get(slug).fails) || 0) + 1;
+      const until = now + Math.min(TRASH_RETRY_MAX_MS, 60 * 60 * 1000 * 2 ** (fails - 1));
+      console.error(`[trash] purge of ${slug} failed (${fails}x), tried again after ${new Date(until).toISOString()}:`, error && error.message ? error.message : String(error));
+      await env.META.put(TRASH_RETRY_PREFIX + slug, '', { metadata: { until, fails }, expirationTtl: 30 * 24 * 60 * 60 }).catch(() => {});
+      out.failed.push(slug);
+      return false;
+    }
+  };
   const folders = (await listAll('trashfolder:')).map((k) => ({ k, at: k.metadata && k.metadata.at })).sort(byAge);
   for (const { k, at } of folders) {
-    if (out.docs.length >= limit) { out.more = true; return out; }
+    if (out.docs.length >= limit) { out.more = true; break; }
     if (at && !trashExpired(at, now)) continue;
     const rest = k.name.slice('trashfolder:'.length);
     const cut = rest.lastIndexOf(':');
@@ -1769,10 +1805,10 @@ async function purgeExpiredTrash(env, now = Date.now(), { limit = TRASH_PURGE_BA
     const entry = await loadTrashFolder(env, scope, rest.slice(cut + 1));
     if (!entry) { await env.META.delete(k.name).catch(() => {}); continue; }
     if (!trashExpired(entry.at, now)) continue;
-    const res = await purgeTrashFolder(env, scope, entry, { now, limit: limit - out.docs.length, canStart });
+    const res = await purgeTrashFolder(env, scope, entry, { now, limit: limit - out.docs.length, canStart, attempt, skip: later });
     out.docs.push(...res.purged);
     if (res.done) out.folders.push(entry.id);
-    if (out.more) return out;
+    if (out.more) break;
   }
   const bySlug = new Map();
   for (const k of await listAll('trashidx:')) {
@@ -1785,23 +1821,32 @@ async function purgeExpiredTrash(env, now = Date.now(), { limit = TRASH_PURGE_BA
     const at = k.metadata && k.metadata.at;
     if (at && b.at && String(at) < String(b.at)) b.at = at;
   }
-  for (const [slug, { keys, at }] of [...bySlug].sort((a, b) => byAge(a[1], b[1]))) {
+  const queue = [...bySlug].sort((a, b) => byAge(a[1], b[1]));
+  let i = 0;
+  for (; i < queue.length && !out.more; i++) {
+    const [slug, { keys, at }] = queue[i];
     if (out.docs.length >= limit) { out.more = true; break; }
     if (at && !trashExpired(at, now)) continue;
+    if (later(slug)) continue;
     if (!canStart()) break;
     const record = await loadDocRecord(env, slug);
     if (!record) {
       // A purge that stopped after the record went: finish it (each step is
       // idempotent), and only then let go of the marker.
-      await deleteDocEverywhere(env, slug, { markers: keys });
-      out.docs.push(slug);
+      if (await attempt(slug, () => deleteDocEverywhere(env, slug, { markers: keys }))) out.docs.push(slug);
       continue;
     }
     // Restored (or published again after a purge): the marker is stale.
     if (!isTrashedMeta(record)) { for (const key of keys) await env.META.delete(key).catch(() => {}); continue; }
     if (!trashExpired(record.trashed_at, now)) continue;
-    await purgeTrashedDoc(env, slug);
-    out.docs.push(slug);
+    if (await attempt(slug, () => purgeTrashedDoc(env, slug))) out.docs.push(slug);
+  }
+  // What is left for later runs: expired, not set back, not done here.
+  const done = new Set([...out.docs, ...out.failed]);
+  for (const [slug, { at }] of queue.slice(i)) {
+    if (done.has(slug) || later(slug) || (at && !trashExpired(at, now))) continue;
+    out.waiting += 1;
+    if (at && (!out.oldest || String(at) < out.oldest)) out.oldest = String(at);
   }
   return out;
 }
@@ -12288,12 +12333,15 @@ async function signInMethodsSession(env, req, url) {
 const ACCOUNT_DELETE_DAYS = 30;
 const ACCOUNT_DELETE_MS = ACCOUNT_DELETE_DAYS * 24 * 60 * 60 * 1000;
 // Work units one scheduled run spends on deleted accounts, ~ subrequests:
-// a doc swept costs 2 (its comments, its record), a comment rewrite ~6. In
-// the cron the units are also held to the subrequests the run really has
-// left (makeAccountBudget's ceiling), after the Trash purge's
-// TRASH_CRON_SUBREQUESTS.
-// 150 docs an hour is a lap of 50,000 docs in ~14 days, so an account that
-// joins mid-lap is fully swept within two laps, inside its 30 days.
+// a doc swept costs 2 (its comments, its record), a comment rewrite ~6. The
+// cron runs this part first, so it has its whole budget however full Trash
+// is (the Trash purge takes what is left); the units are also held to the
+// subrequests the run really has (makeAccountBudget's ceiling).
+// The sweep reads up to ACCOUNT_SWEEP_BATCH (150) docs an hour: a lap of
+// 50,000 docs in ~14 days, so an account that joins mid-lap is fully swept
+// within two laps, inside its 30 days. While a deletion is still finishing
+// its steps (a run or two, usually), 40% is kept for it and the sweep reads
+// ~110 an hour.
 const ACCOUNT_CRON_BUDGET = 400;
 // The request that starts a deletion runs what fits in this (it has no Trash
 // purge beside it); the cron finishes the rest, a budget at a time.
@@ -13033,12 +13081,22 @@ async function deletedAuthorsIn(env, list, hashes, before, cache) {
   return out;
 }
 
+// Where the sweep is: the list cursor of its page and `after`, the last key
+// it read there. It resumes after that key, never at a count into the page:
+// docs erased meanwhile (Trash, Delete forever, other deletions) shift the
+// page, and a count would step over as many unread docs. A state saved with
+// only an offset (before `after`) starts its page again: re-reading a few
+// docs costs little, skipping one leaves a deleted user's name on it.
 async function loadAccountSweep(env) {
+  const fresh = { cursor: null, after: null, scanned: 0, lap_start: 0 };
   try {
     const s = JSON.parse(await env.META.get(ACCOUNT_SWEEP_STATE));
-    if (s && typeof s === 'object') return { cursor: null, offset: 0, scanned: 0, lap_start: 0, ...s };
+    if (s && typeof s === 'object') {
+      const { offset, ...rest } = s;
+      return { ...fresh, ...rest };
+    }
   } catch {}
-  return { cursor: null, offset: 0, scanned: 0, lap_start: 0 };
+  return fresh;
 }
 
 async function loadFound(env, accountId) {
@@ -13076,12 +13134,14 @@ async function accountSweepBatch(env, accounts, now, budget) {
   while (scanned < cap && budget.left >= 4) {
     budget.spend(1);
     const page = await env.META.list({ prefix: 'meta:', ...(state.cursor ? { cursor: state.cursor } : {}) });
-    const names = page.keys.slice(state.offset || 0);
+    const names = page.keys.filter((k) => !state.after || k.name > state.after);
     let used = 0;
+    let last = state.after;
     for (const k of names) {
       if (scanned >= cap || budget.left < 4) break;
       used += 1;
       scanned += 1;
+      last = k.name;
       budget.spend(2);
       const slug = k.name.slice('meta:'.length);
       if (!isValidSlug(slug)) continue;
@@ -13137,15 +13197,15 @@ async function accountSweepBatch(env, accounts, now, budget) {
       } catch {}
     }
     let wrapped = false;
-    if ((state.offset || 0) + used < page.keys.length) {
-      state.offset = (state.offset || 0) + used;
+    if (used < names.length) {
+      state.after = last;
     } else if (page.list_complete || !page.cursor) {
       state.cursor = null;
-      state.offset = 0;
+      state.after = null;
       wrapped = true;
     } else {
       state.cursor = page.cursor;
-      state.offset = 0;
+      state.after = last;
     }
     state.scanned += used;
     if (wrapped) {
@@ -13158,7 +13218,7 @@ async function accountSweepBatch(env, accounts, now, budget) {
       // At most one lap end per run: a small catalog is not read twice.
       break;
     }
-    if (!used) break;
+    if (!used && names.length) break;
   }
   budget.spend(1);
   await env.META.put(ACCOUNT_SWEEP_STATE, JSON.stringify(state));
@@ -38397,18 +38457,21 @@ const tdocHandlers = {
   async scheduled(event, rawEnv) {
     const now = event && Number.isFinite(event.scheduledTime) ? event.scheduledTime : Date.now();
     // Every binding call this run makes is counted (an invocation allows
-    // 1,000 subrequests): the doc-asset cleanup, last, takes what is left.
-    // Each part is held to its share of them: the Trash purge to
-    // TRASH_CRON_SUBREQUESTS, the MCP uploads to 40, deleted accounts to
-    // what is left after DOC_ASSET_CRON_MIN is kept for the doc assets.
+    // 1,000 subrequests), and each part is held to its share: deleted
+    // accounts first, to their own budget (ACCOUNT_CRON_BUDGET, so the
+    // sweep keeps its pace however full Trash is), the MCP uploads to 40,
+    // the Trash purge to TRASH_CRON_SUBREQUESTS or what is left, and the
+    // doc-asset cleanup, last, to the rest (at least DOC_ASSET_CRON_MIN).
     const counted = countBindingCalls(rawEnv);
     const env = rawEnv;
     const left = () => DOC_ASSET_CRON_SUBREQUESTS - DOC_ASSET_CRON_MARGIN - counted.count();
+    // Deleted accounts whose window is over: comments anonymized, the rest
+    // erased (see purgeDeletedAccounts), a bounded batch per run.
     try {
-      const out = await purgeExpiredTrash(env, now, { used: counted.count, maxOps: TRASH_CRON_SUBREQUESTS });
-      if (out.docs.length || out.folders.length) console.log(`[trash] purged ${out.docs.length} doc(s), ${out.folders.length} folder(s) in ${counted.count()} subrequests${out.more ? '; more next hour' : ''}`);
+      const out = await purgeDeletedAccounts(env, now, { used: counted.count, maxOps: Math.max(0, left() - DOC_ASSET_CRON_MIN) });
+      if (out.purged.length || out.anonymized.length) console.log(`[account-delete] purged ${out.purged.length} account(s), anonymized comments on ${out.anonymized.length} doc(s)`);
     } catch (error) {
-      console.error('[trash] purge failed:', error && error.message ? error.message : String(error));
+      console.error('[account-delete] purge failed:', error && error.message ? error.message : String(error));
     }
     // MCP uploads (create_upload) never committed, or left after a commit.
     try {
@@ -38417,13 +38480,15 @@ const tdocHandlers = {
     } catch (error) {
       console.error('[mcp-upload] purge failed:', error && error.message ? error.message : String(error));
     }
-    // Deleted accounts whose window is over: comments anonymized, the rest
-    // erased (see purgeDeletedAccounts), a bounded batch per run.
     try {
-      const out = await purgeDeletedAccounts(env, now, { used: counted.count, maxOps: Math.max(0, left() - DOC_ASSET_CRON_MIN) });
-      if (out.purged.length || out.anonymized.length) console.log(`[account-delete] purged ${out.purged.length} account(s), anonymized comments on ${out.anonymized.length} doc(s)`);
+      const before = counted.count();
+      const out = await purgeExpiredTrash(env, now, { used: counted.count, maxOps: Math.max(0, Math.min(TRASH_CRON_SUBREQUESTS, left() - DOC_ASSET_CRON_MIN)) });
+      if (out.docs.length || out.folders.length || out.failed.length) console.log(`[trash] purged ${out.docs.length} doc(s), ${out.folders.length} folder(s) in ${counted.count() - before} subrequests${out.failed.length ? `; ${out.failed.length} failed, set back` : ''}${out.more ? `; more next hour (${out.waiting} waiting)` : ''}`);
+      // Not keeping up: expired docs still here well past their purge time.
+      const late = out.oldest ? now - Date.parse(trashPurgeAt(out.oldest)) : 0;
+      if (out.waiting && late > TRASH_BACKLOG_WARN_MS) console.warn(`[trash] backlog: ${out.waiting} expired doc(s) waiting; the oldest is ${Math.round(late / 3600000)}h past its purge time`);
     } catch (error) {
-      console.error('[account-delete] purge failed:', error && error.message ? error.message : String(error));
+      console.error('[trash] purge failed:', error && error.message ? error.message : String(error));
     }
     // Doc images uploaded a day ago that no version names, and lapsed
     // reader handles (doc assets), in the subrequests the run has left.

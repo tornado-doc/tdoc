@@ -55,12 +55,21 @@ class FakeKV {
     else this.metadata.delete(k);
   }
   async delete(k) { this.map.delete(k); this.metadata.delete(k); }
-  async list({ prefix = '' } = {}) {
+  // As Workers KV lists: sorted by key, at most `limit` (1,000) keys a page,
+  // and an opaque cursor for the next (here, the last key it returned: keys
+  // written or deleted meanwhile do not shift what the next page starts at).
+  async list({ prefix = '', limit = 1000, cursor = '' } = {}) {
+    const n = Math.max(1, Math.min(1000, Number(limit) || 1000));
+    const after = cursor ? Buffer.from(String(cursor), 'base64url').toString('utf8') : null;
+    const all = [...this.map.keys()].filter((k) => k.startsWith(prefix) && (after == null || k > after)).sort();
+    const page = all.slice(0, n);
+    const done = all.length <= n;
     return {
-      keys: [...this.map.keys()].filter(k => k.startsWith(prefix)).map(name => (
+      keys: page.map((name) => (
         this.metadata.has(name) ? { name, metadata: this.metadata.get(name) } : { name }
       )),
-      list_complete: true,
+      list_complete: done,
+      ...(done ? {} : { cursor: Buffer.from(page[page.length - 1], 'utf8').toString('base64url') }),
     };
   }
 }
