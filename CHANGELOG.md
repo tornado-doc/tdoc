@@ -8,6 +8,17 @@ file and `.claude-plugin/plugin.json`.
 
 ### Added
 
+- **Import a PDF in the browser (dev mode, flag `pdfImport`).** New › Doc ›
+  Import a PDF, or a PDF dropped on My docs, makes the same doc as
+  `tdoc-new --from-pdf` without poppler or a terminal: pdf.js (loaded only
+  when a PDF is chosen) renders each page to a JPEG and reads its words into
+  the transparent text layer, through the markup the CLI now shares
+  (`shared/pdf-markup.mjs`), so quote comments, box comments and
+  `[PDF page N]` work unchanged. Same limits as the CLI: up to 50 pages and
+  one 2 MB version, the resolution stepping down from 110 to 60 dpi to fit;
+  a PDF that cannot fit is refused with about how many pages would. Files
+  over 50 MB, password-protected and broken PDFs are refused in the dialog.
+
 - **Comment on a region of a PDF page.** On a doc made with `--from-pdf`, a
   drag that starts off the page's words draws a box (long-press then drag on
   a phone), so a chart, a figure or a scanned page can be commented on in

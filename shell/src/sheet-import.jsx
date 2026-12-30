@@ -62,20 +62,44 @@ function errorText(error) {
 // One dialog for both doors. `start` imports at once (the file was chosen
 // from the menu); otherwise it asks first (a file dropped on the page).
 export function SheetImportDialog({ file, team, start = false, onClose }) {
+  const importFile = useCallback(() => importSheetDocument(file, team), [file, team]);
+  return (
+    <FileImportDialog
+      file={file}
+      start={start}
+      onClose={onClose}
+      title="Import as sheet"
+      action="Import as sheet"
+      failedTitle="Could not import this file"
+      about="Each worksheet becomes a tab. Column types (numbers, dates, tags, checkboxes, links) are worked out from the values; you can change them in Edit mode."
+      working={() => 'Reading the file and creating the doc…'}
+      importFile={importFile}
+      errorText={errorText}
+    />
+  );
+}
+
+// The import dialog both file imports use (a spreadsheet here, a PDF in
+// pdf-import.jsx): the file, what it becomes, then Import -> working -> the
+// new doc opens, or the error in words. `importFile(onProgress)` resolves
+// { url }; `working(progress)` is the line while it runs.
+export function FileImportDialog({ file, start = false, onClose, title, action, failedTitle, about, working, importFile, errorText: describe }) {
   const [state, setState] = useState(start ? 'working' : 'confirm');
   const [error, setError] = useState('');
+  const [progress, setProgress] = useState(null);
   const began = useRef(false);
   const run = useCallback(async () => {
     setState('working');
     setError('');
+    setProgress(null);
     try {
-      const done = await importSheetDocument(file, team);
+      const done = await importFile(setProgress);
       location.href = done.url;
     } catch (failure) {
-      setError(errorText(failure));
+      setError(describe(failure));
       setState('error');
     }
-  }, [file, team]);
+  }, [importFile, describe]);
   useEffect(() => {
     if (start && !began.current) { began.current = true; run(); }
   }, [start, run]);
@@ -84,13 +108,13 @@ export function SheetImportDialog({ file, team, start = false, onClose }) {
     <AppDialog
       open
       onOpenChange={(open) => { if (!open && state !== 'working') onClose(); }}
-      title={state === 'error' ? 'Could not import this file' : 'Import as sheet'}
+      title={state === 'error' ? failedTitle : title}
       actions={(
         <>
           <AppButton onClick={onClose} disabled={state === 'working'}>Cancel</AppButton>
           {state === 'error' ? null : (
             <AppButton variant="primary" className="primary" onClick={run} disabled={state === 'working'}>
-              {state === 'working' ? 'Importing…' : 'Import as sheet'}
+              {state === 'working' ? 'Importing…' : action}
             </AppButton>
           )}
         </>
@@ -98,11 +122,7 @@ export function SheetImportDialog({ file, team, start = false, onClose }) {
     >
       <p className="sheet-import-file"><b>{file.name}</b> <span className="muted">{size}</span></p>
       {state === 'error' ? <p className="sheet-import-error" role="alert">{error}</p> : (
-        <p className="muted">
-          {state === 'working'
-            ? 'Reading the file and creating the doc…'
-            : 'Each worksheet becomes a tab. Column types (numbers, dates, tags, checkboxes, links) are worked out from the values; you can change them in Edit mode.'}
-        </p>
+        <p className="muted" aria-live="polite">{state === 'working' ? working(progress) : about}</p>
       )}
     </AppDialog>
   );
@@ -162,12 +182,17 @@ export function useSheetFileDrop({ enabled, onFile }) {
   return over;
 }
 
-export function SheetDropHint() {
+// With the PDF import on (flag pdfImport) a drop also takes a PDF, and the
+// hint says what each kind becomes.
+export function SheetDropHint({ pdf = false, sheets = true }) {
+  const [title, kinds] = pdf
+    ? (sheets ? ['Drop to import', 'A PDF becomes a doc; .csv, .tsv or .xlsx a sheet'] : ['Drop to import as a doc', 'A PDF'])
+    : ['Drop to import as a sheet', '.csv, .tsv or .xlsx'];
   return (
     <div className="sheet-drop-hint" aria-hidden="true">
       <div>
-        <b>Drop to import as a sheet</b>
-        <span>.csv, .tsv or .xlsx</span>
+        <b>{title}</b>
+        <span>{kinds}</span>
       </div>
     </div>
   );

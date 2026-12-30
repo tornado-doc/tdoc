@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppMenu, AppMenuItem, AppMenuSeparator } from './ui/menu.jsx';
-import { ChevronLeft, FilePenLine, FileText, FolderPlus, MessageSquare, Presentation, Sheet, SquarePen, Table2 } from 'lucide-react';
+import { ChevronLeft, FilePenLine, FileText, FileUp, FolderPlus, MessageSquare, Presentation, Sheet, SquarePen, Table2 } from 'lucide-react';
 import { AskIcon } from './ui/ask-icon.jsx';
 import { copyText } from './document/model.js';
 import { listWriteWithAgentAgents, writeWithAgent } from './document/api.js';
@@ -38,6 +38,8 @@ import { DOC_SUBJECT_PLACEHOLDER, DOC_SUBJECT_PREFIX, DOC_SUBJECT_SUFFIX, docSub
 // `onImport` (which opens its file chooser, sheet-import.jsx) only when it is
 // on. `onNewDeck` makes a three-slide starter deck (blank-deck.js) that the
 // editor edits in place like any doc.
+// `onImportPdf` (flag pdfImport) opens the hub's PDF chooser (pdf-import.jsx):
+// a doc made of the PDF's pages.
 // `onNewFolder` is the hub's New folder, under a rule at the bottom: a folder
 // is also something new in this list.
 
@@ -128,7 +130,7 @@ function MethodRow({ icon: Icon, title, busyTitle, busy = false, text, onClick, 
 
 // `onWriteWithAi` (flag writeWithTdocAi) adds tdoc AI as a third way to a
 // doc: one sentence, and it writes and publishes it (write-with-ai.jsx).
-export function CreateMenu({ create, team = '', canCreate = true, onAgent, onWriteWithAi, onQuota, onImport, onNewSheet, onNewDeck, onNewFolder, trigger }) {
+export function CreateMenu({ create, team = '', canCreate = true, onAgent, onWriteWithAi, onQuota, onImport, onImportPdf, onNewSheet, onNewDeck, onNewFolder, trigger }) {
   const [making, setMaking] = useState('');
   const [pushed, setPushed] = useState(null);
   const popupRef = useRef(null);
@@ -172,6 +174,10 @@ export function CreateMenu({ create, team = '', canCreate = true, onAgent, onWri
           {canCreate && onWriteWithAi ? (
             <MethodRow icon={FilePenLine} title="Write it with tdoc AI" mark={<AskIcon size={13} />}
               text="One sentence. tdoc AI drafts it and publishes v1." onClick={() => onWriteWithAi('doc')} />
+          ) : null}
+          {canCreate && onImportPdf ? (
+            <MethodRow icon={FileUp} title="Import a PDF"
+              text="Each page, with its words, ready for comments." onClick={onImportPdf} />
           ) : null}
         </>
       ),
