@@ -3479,7 +3479,8 @@ function streamWithSuffix(body, suffix) {
 // Widget HTML must NOT come through here: widgets are sandboxed islands with
 // their own CSP, and the reading template does not belong in them.
 async function prepareDocVersion(rawHtml) {
-  let html = String(rawHtml);
+  // No reader's key to a doc's stored images is ever stored (doc assets).
+  let html = stripDocAssetKeys(rawHtml);
   const css = readerCssSource();
   if (css && !hasReaderBlock(html)) {
     const stamp = (await sha256Hex(css)).slice(0, 8);
@@ -14909,8 +14910,10 @@ async function searchStoreHandle(store, name, op) {
     const win = Math.floor(Date.now() / (windowSeconds * 1000));
     const row = searchRows(sql, 'SELECT win, n FROM search_rate WHERE bucket = ?', bucket)[0];
     const n = row && Number(row.win) === win ? Number(row.n) : 0;
-    if (n >= limit) return { ok: true, limited: true };
-    sql.exec('INSERT INTO search_rate (bucket, win, n) VALUES (?, ?, ?) ON CONFLICT(bucket) DO UPDATE SET win = excluded.win, n = excluded.n', bucket, win, n + 1);
+    // `n` at once (several uploads in one request); one by default.
+    const add = Math.max(1, Math.min(100000, Math.floor(Number(op.n) || 1)));
+    if (n + add > limit) return { ok: true, limited: true };
+    sql.exec('INSERT INTO search_rate (bucket, win, n) VALUES (?, ?, ?) ON CONFLICT(bucket) DO UPDATE SET win = excluded.win, n = excluded.n', bucket, win, n + add);
     return { ok: true, limited: false };
   }
   if (kind === 'query') {
@@ -16253,6 +16256,9 @@ const SCOPED_TOKEN_ROUTES = new Set([
   // A site's comment space (create_feedback_space): the route itself holds
   // it to the token's workspaces (a named team it reaches, or My docs).
   '/api/feedback/spaces',
+  // A doc's stored page images (tdoc-publish of a PDF doc): the upload holds
+  // the slug to the token like /api/upload does (requireDocWriteAccess).
+  '/api/doc/asset',
 ]);
 // A daemon of its own is a team agent's. A person's narrowed connection that
 // registered a computer would become where that person's Send to agent goes
@@ -22308,6 +22314,16 @@ export class CommentsStore {
       } catch (error) {
         console.error('[serial] op failed:', kind, error && error.message || String(error));
         return Response.json({ ok: false, error: 'serial_op_failed' }, { status: 500 });
+      }
+    }
+
+    // DOC ASSETS: one ledger per doc's stored images (docAssetLedgerHandle),
+    // under a reserved name no slug can take.
+    if (u.pathname === '/doc-assets') {
+      try { return Response.json(docAssetLedgerHandle(this, slug, op)); }
+      catch (error) {
+        console.error('[doc-assets] ledger op failed:', error && error.message || String(error));
+        return Response.json({ ok: false });
       }
     }
 
@@ -28925,50 +28941,78 @@ async function purgeExpiredMcpUploads(env, now = Date.now()) {
 //
 //   /d/<slug>/assets/<sha256>.<jpg|png|webp>
 //
-// R2 layout: doc-assets/<slug>/<sha256>.<ext> (the bytes, named by their own
-// hash, so a re-upload of the same page is free and a name always means the
-// same bytes), and doc-asset-pending/<slug>/<file>, an empty marker for an
-// upload no committed version names yet. Not under docs/<slug>/: bytes there
-// make a slug taken (docBytesExist), and the CLI uploads a new doc's pages
-// before its first publish claims the slug.
+// R2: doc-assets/<slug>/<sha256>.<ext>, the bytes, named by their own hash
+// (a re-upload of the same page is free; a name always means the same
+// bytes). Not under docs/<slug>/: bytes there make a slug taken
+// (docBytesExist), and the CLI uploads a new doc's pages before its first
+// publish creates the doc.
+//
+// The ledger (one Durable Object per slug, docAssetLedgerHandle) is what
+// says which of those files are the doc's: a file is "pending" for the
+// account that uploaded it until a version that names it is saved, then
+// "committed" for good (until the doc is purged). Only committed files are
+// ever served, and a doc's limits count its committed files plus the
+// caller's own pending ones, so an upload by someone else (to a slug no doc
+// has yet: anyone with an account may) is never shown at that slug and never
+// counts against the doc's owner. The ledger runs one op at a time, so the
+// limit check and the write are one step, and a commit and the cleanup
+// cannot both win: the cleanup takes only files with no committed row, marks
+// them dying first, and a dying file is neither committed nor re-reserved
+// until its bytes are gone.
+//
+// Cleanup: each upload also writes doc-asset-pending/<yyyymmddhh>/<slug>
+// (an empty marker, one per slug and hour). The hourly cron lists those in
+// order, so the oldest hours come first, asks each slug's ledger to drop
+// pending files older than DOC_ASSET_PENDING_TTL, deletes their bytes, and
+// deletes the marker. Purging the doc deletes everything.
 //
 // Access is the doc's, decided the way the doc itself is (enforceDocAccess:
 // trash, link sharing, sign-in, allowlist, team, deleted accounts), on every
-// request; one asset is readable exactly when its doc is, and assets are per
-// doc, not per version, so older versions keep their images. The page images
-// are read from inside the sandboxed /frame, whose origin is opaque: the
-// browser sends no SameSite=Lax session cookie with those requests. So the
-// frame response, which has just passed the doc's gate, gives each of the
-// doc's own asset paths a key (?k=): the reader's session id and the slug,
-// encrypted and authenticated under a server key, good for 6-12 hours. An
-// asset request without a cookie that passes runs the same gate as that
-// session, so logging out, losing access, the doc going to Trash or the
-// account being deleted all stop it at once; the key only ever opens this
-// doc's assets. It is never stored: a save strips it.
+// request; assets are per doc, not per version, so older versions keep their
+// images. The page images are read from inside the sandboxed /frame, whose
+// origin is opaque: the browser sends no SameSite=Lax session cookie with
+// those requests. So the frame response, which has just passed the doc's
+// gate, gives each of the doc's own asset paths a key (?k=): the slug and a
+// handle for the reader's session, encrypted and authenticated under a
+// server key, good for 6-12 hours. The handle is an HMAC of the session id;
+// the session id itself is only in the slug's ledger, so a key (even with
+// the server secret) never yields a session. An asset request without a
+// cookie that passes runs the same gate as that session, so logging out,
+// losing access, the doc going to Trash or the account being deleted all
+// stop it at once. A key only ever opens its own doc's assets, and no stored
+// version carries one: every save strips them (stripDocAssetKeys).
 //
 // Limits: DOC_ASSET_FILE_MAX a file, DOC_ASSET_DOC_MAX_FILES / _BYTES a doc
-// (all versions, pending uploads included), DOC_ASSET_PER_HOUR uploads an
-// account. Abandoned uploads: a commit that names an asset drops its pending
-// marker; the hourly cron deletes any asset whose marker is older than
-// DOC_ASSET_PENDING_TTL. Purging the doc deletes them all.
+// (committed files of all versions, plus the caller's pending uploads),
+// DOC_ASSET_PER_HOUR uploads an account (the Durable Object counter).
 const DOC_ASSET_PREFIX = 'doc-assets/';
 const DOC_ASSET_PENDING_PREFIX = 'doc-asset-pending/';
+const DOC_ASSET_STORE_PREFIX = '__tdoc-assets__';
 const DOC_ASSET_FILE_MAX = 4 * 1024 * 1024;
 const DOC_ASSET_DOC_MAX_FILES = 1000;
 const DOC_ASSET_DOC_MAX_BYTES = 250 * 1024 * 1024;
 const DOC_ASSET_PER_HOUR = 1500;
+// A duplicate copies the images its version shows in its own request.
+const DOC_ASSET_COPY_MAX = 300;
 const DOC_ASSET_PENDING_TTL = 24 * 60 * 60 * 1000;
+// A file the cleanup is deleting; past this the cleanup run is surely over.
+const DOC_ASSET_DYING_MS = 30 * 60 * 1000;
 const DOC_ASSET_KEY_WINDOW = 6 * 60 * 60 * 1000;
+// Slugs the cleanup visits in one cron run.
+const DOC_ASSET_PURGE_SLUGS = 200;
 const DOC_ASSET_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const DOC_ASSET_EXT_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const DOC_ASSET_FILE_RE = /^[0-9a-f]{64}\.(?:jpg|png|webp)$/;
 const DOC_ASSET_ROUTE_RE = /^\/d\/([^/]+)\/assets\/([0-9a-f]{64}\.(?:jpg|png|webp))$/;
+// Any doc's asset path with a key after it, anywhere in stored HTML
+// (relative or absolute, as /export writes them).
+const DOC_ASSET_ANY_KEYED_RE = /(\/d\/[a-z0-9-]+\/assets\/[0-9a-f]{64}\.(?:jpg|png|webp))\?k=[A-Za-z0-9_-]*/g;
 
 // The store needs a server key for the frame's asset keys (the same secret
-// chain create_upload signs with). Without one there is no store, and the
-// clients inline their images as before.
+// chain create_upload signs with) and the Durable Object for its ledger.
+// Without them there is no store, and the clients inline their images.
 function docAssetsAvailable(env) {
-  return !!(env && env.DOCS && mcpUploadSecret(env));
+  return !!(env && env.DOCS && env.COMMENTS && mcpUploadSecret(env));
 }
 // GET /api/doc/asset: whether this server stores doc images, and its limits
 // (the PDF import and tdoc-publish ask before they upload).
@@ -28977,8 +29021,9 @@ function docAssetsInfo(env) {
   return { ok: true, available, ...(available ? { types: Object.keys(DOC_ASSET_TYPES), file_max: DOC_ASSET_FILE_MAX, doc_max_files: DOC_ASSET_DOC_MAX_FILES, doc_max_bytes: DOC_ASSET_DOC_MAX_BYTES, pending_ttl_hours: DOC_ASSET_PENDING_TTL / 3600000 } : {}) };
 }
 function docAssetKey(slug, file) { return `${DOC_ASSET_PREFIX}${slug}/${file}`; }
-function docAssetPendingKey(slug, file) { return `${DOC_ASSET_PENDING_PREFIX}${slug}/${file}`; }
 function docAssetPath(slug, file) { return `/d/${slug}/assets/${file}`; }
+function docAssetHour(ms) { return new Date(ms).toISOString().slice(0, 13).replace(/[-T]/g, ''); }
+function docAssetMarkerKey(slug, ms) { return `${DOC_ASSET_PENDING_PREFIX}${docAssetHour(ms)}/${slug}`; }
 // The doc's own asset paths in `html`, with any ?k= after them. The slug is
 // [a-z0-9-] (isValidSlug), so it goes into the pattern as it is.
 function docAssetRefRe(slug) {
@@ -28987,12 +29032,20 @@ function docAssetRefRe(slug) {
 function docAssetMentions(html, slug) {
   return typeof html === 'string' && isValidSlug(slug) && html.indexOf(`/d/${slug}/assets/`) !== -1;
 }
-// The files the HTML names (a Set), and the HTML with no key in it.
+// No stored HTML keeps a reader's key, for this doc or any other (a key
+// copied from doc A into doc B would open A's images to B's readers).
+// prepareDocVersion runs it on every version written.
+function stripDocAssetKeys(html) {
+  const s = String(html);
+  return s.indexOf('/assets/') === -1 || s.indexOf('?k=') === -1 ? s : s.replace(DOC_ASSET_ANY_KEYED_RE, '$1');
+}
+// The files the HTML names for `slug` (a Set), and the HTML with no key in it.
 function docAssetRefs(html, slug) {
+  const clean = stripDocAssetKeys(html);
   const files = new Set();
-  if (!docAssetMentions(html, slug)) return { files, html };
-  const out = html.replace(docAssetRefRe(slug), (_m, file) => { files.add(file); return docAssetPath(slug, file); });
-  return { files, html: out };
+  if (!docAssetMentions(clean, slug)) return { files, html: clean };
+  for (const m of clean.matchAll(docAssetRefRe(slug))) files.add(m[1]);
+  return { files, html: clean };
 }
 // Every key under a prefix, paged: Map key -> { size, uploaded }.
 async function r2ListAll(env, prefix, maxPages = 10) {
@@ -29013,13 +29066,159 @@ async function docAssetFiles(env, slug) {
   return files;
 }
 
-// A version about to be stored: drop any key from the doc's asset paths,
-// check each named asset is there, and take the pending mark off them (so
-// the cron keeps them). The marks go first: a save that fails after this
-// leaves an unmarked asset (counted against the doc, deleted with it), never
-// a committed version whose image the cron deleted. Returns { ok, html,
-// count } or { ok: false, status, body }. `commit: false` only checks (a
-// route refusing early, before it claims anything).
+// One op on the slug's ledger; null when the store could not be reached.
+async function docAssetLedger(env, slug, op) {
+  if (!env || !env.COMMENTS || !isValidSlug(slug)) return null;
+  try {
+    const name = `${DOC_ASSET_STORE_PREFIX}:${slug}`;
+    const stub = env.COMMENTS.get(env.COMMENTS.idFromName(name));
+    const r = await stub.fetch('https://do/doc-assets', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug: name, op }),
+    });
+    const out = await r.json();
+    return out && out.ok ? out : null;
+  } catch { return null; }
+}
+const docAssetUnavailable = () => ({ ok: false, status: 503, body: { error: 'doc_assets_unavailable', message: 'The doc image store could not be reached just now. Nothing was saved. Try again.' } });
+
+// The ledger itself: CommentsStore under a reserved name no slug can take
+// (DOC_ASSET_STORE_PREFIX:<slug>). SQLite, one op at a time: every op below
+// is synchronous, so each is atomic.
+function docAssetLedgerHandle(store, name, op) {
+  const sql = store && store.state && store.state.storage && store.state.storage.sql;
+  if (typeof name !== 'string' || !name.startsWith(`${DOC_ASSET_STORE_PREFIX}:`) || !sql) return { ok: false, error: 'not_a_doc_asset_store' };
+  if (!store._docAssetReady) {
+    sql.exec('CREATE TABLE IF NOT EXISTS doc_asset_files (file TEXT PRIMARY KEY, bytes INTEGER NOT NULL, committed INTEGER NOT NULL DEFAULT 0, dying INTEGER NOT NULL DEFAULT 0)');
+    sql.exec('CREATE TABLE IF NOT EXISTS doc_asset_pending (file TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (file, by))');
+    sql.exec('CREATE TABLE IF NOT EXISTS doc_asset_handles (h TEXT PRIMARY KEY, sid TEXT NOT NULL, until INTEGER NOT NULL)');
+    store._docAssetReady = true;
+  }
+  const rows = (q, ...p) => [...sql.exec(q, ...p)];
+  const kind = op && op.kind;
+  const now = Number(op && op.now) || Date.now();
+  const fileOk = (f) => typeof f === 'string' && DOC_ASSET_FILE_RE.test(f);
+  const fileRow = (f) => rows('SELECT file, bytes, committed, dying FROM doc_asset_files WHERE file = ?', f)[0] || null;
+  // `items` [{ file, bytes }] become pending for `by`, unless committed
+  // already; all or none, within the doc's limits.
+  if (kind === 'reserve') {
+    const by = String(op.by || '').slice(0, 120);
+    const items = (Array.isArray(op.items) ? op.items : []).filter((it) => it && fileOk(it.file) && Number(it.bytes) > 0);
+    if (!by || !items.length) return { ok: false, error: 'bad_request' };
+    let addFiles = 0, addBytes = 0;
+    const todo = [];
+    for (const it of items) {
+      let row = fileRow(it.file);
+      if (row && row.dying) {
+        if (now - Number(row.dying) < DOC_ASSET_DYING_MS) return { ok: true, busy: true };
+        // A cleanup that never finished: start the file over.
+        sql.exec('DELETE FROM doc_asset_files WHERE file = ?', it.file);
+        sql.exec('DELETE FROM doc_asset_pending WHERE file = ?', it.file);
+        row = null;
+      }
+      if (row && row.committed) continue;
+      todo.push(it);
+      if (!rows('SELECT 1 AS x FROM doc_asset_pending WHERE file = ? AND by = ?', it.file, by).length) {
+        addFiles += 1;
+        addBytes += row ? Number(row.bytes) : Number(it.bytes);
+      }
+    }
+    const committed = rows('SELECT count(*) AS n, coalesce(sum(bytes), 0) AS b FROM doc_asset_files WHERE committed = 1')[0];
+    const mine = rows('SELECT count(*) AS n, coalesce(sum(f.bytes), 0) AS b FROM doc_asset_pending p JOIN doc_asset_files f ON f.file = p.file WHERE p.by = ? AND f.committed = 0', by)[0];
+    const files = Number(committed.n) + Number(mine.n);
+    const bytes = Number(committed.b) + Number(mine.b);
+    if (addFiles && (files + addFiles > Number(op.max_files) || bytes + addBytes > Number(op.max_bytes))) {
+      return { ok: true, full: true, files, bytes };
+    }
+    for (const it of todo) {
+      sql.exec('INSERT INTO doc_asset_files (file, bytes) VALUES (?, ?) ON CONFLICT(file) DO NOTHING', it.file, Math.floor(Number(it.bytes)));
+      sql.exec('INSERT INTO doc_asset_pending (file, by, at) VALUES (?, ?, ?) ON CONFLICT(file, by) DO UPDATE SET at = excluded.at', it.file, by, now);
+    }
+    return { ok: true, pending: todo.length, committed: items.length - todo.length };
+  }
+  // A version naming `files` is being saved: all of them become committed,
+  // or (any missing or being deleted) none do.
+  if (kind === 'commit') {
+    const files = (Array.isArray(op.files) ? op.files : []).filter(fileOk);
+    const missing = files.filter((f) => { const row = fileRow(f); return !row || (row.dying && !row.committed); });
+    if (missing.length) return { ok: true, missing };
+    for (const f of files) {
+      sql.exec('UPDATE doc_asset_files SET committed = 1, dying = 0 WHERE file = ?', f);
+      sql.exec('DELETE FROM doc_asset_pending WHERE file = ?', f);
+    }
+    return { ok: true, missing: [] };
+  }
+  // The cleanup: pending uploads older than `before` lapse; files left with
+  // no committed row and no pending upload are marked dying and returned
+  // for their bytes to be deleted (then `reap`).
+  if (kind === 'expire') {
+    sql.exec('DELETE FROM doc_asset_pending WHERE at < ?', Number(op.before) || 0);
+    const doomed = rows('SELECT file FROM doc_asset_files f WHERE committed = 0 AND dying = 0 AND NOT EXISTS (SELECT 1 FROM doc_asset_pending p WHERE p.file = f.file)').map((r) => r.file);
+    for (const f of doomed) sql.exec('UPDATE doc_asset_files SET dying = ? WHERE file = ?', now, f);
+    sql.exec('DELETE FROM doc_asset_handles WHERE until < ?', now);
+    return { ok: true, doomed };
+  }
+  if (kind === 'reap') {
+    for (const f of (Array.isArray(op.files) ? op.files : []).filter(fileOk)) {
+      sql.exec('DELETE FROM doc_asset_files WHERE file = ? AND committed = 0 AND dying > 0', f);
+    }
+    return { ok: true };
+  }
+  // GET: is the file the doc's, and (with a key) whose session is it.
+  if (kind === 'serve') {
+    const row = fileOk(op.file) ? fileRow(op.file) : null;
+    const h = typeof op.h === 'string' ? op.h.slice(0, 64) : '';
+    const handle = h ? rows('SELECT sid FROM doc_asset_handles WHERE h = ? AND until > ?', h, now)[0] : null;
+    return { ok: true, committed: !!(row && row.committed), sid: handle ? String(handle.sid) : '' };
+  }
+  if (kind === 'handle') {
+    const h = String(op.h || '').slice(0, 64);
+    const sid = String(op.sid || '').slice(0, 128);
+    if (!h || !sid) return { ok: false, error: 'bad_request' };
+    sql.exec('INSERT INTO doc_asset_handles (h, sid, until) VALUES (?, ?, ?) ON CONFLICT(h) DO UPDATE SET until = max(until, excluded.until)', h, sid, Number(op.until) || now);
+    return { ok: true };
+  }
+  if (kind === 'drop') {
+    sql.exec('DELETE FROM doc_asset_files');
+    sql.exec('DELETE FROM doc_asset_pending');
+    sql.exec('DELETE FROM doc_asset_handles');
+    return { ok: true };
+  }
+  return { ok: false, error: 'unknown_op' };
+}
+
+// Uploads an hour, per account, in the Durable Object counter (KV's lossy
+// counter only where that store cannot be reached). `n` at once: a
+// duplicate's copies.
+async function docAssetRateLimited(env, accountKey, n = 1) {
+  const bucket = `doc-asset:${String(accountKey || '').slice(0, 96)}`;
+  const out = await searchStoreOp(env, `r:${bucket}`, { kind: 'rate', bucket, limit: DOC_ASSET_PER_HOUR, window: 3600, n }, { timeoutMs: 1500 });
+  if (out) return !!out.limited;
+  return rateLimited(env, bucket, DOC_ASSET_PER_HOUR, 3600);
+}
+// Who an upload from a browser session counts against: its hosted account
+// (the one its token uploads count against too), else the session.
+async function docAssetSessionKey(env, session) {
+  if (session && session.account_id) return session.account_id;
+  try {
+    const acct = sessionLogin(session)
+      ? await hostedAccountForGithub(env, session.login, session.email, sessionGithubId(session))
+      : await hostedAccountForEmail(env, session && session.email, session && session.idp);
+    if (acct && acct.account_id) return acct.account_id;
+  } catch {}
+  return actorKey(session) || 'session';
+}
+function docAssetFullBody(out) {
+  return { error: 'doc_assets_full', message: `This doc already stores ${out.files} images (${Math.round(out.bytes / 1024 / 1024)} MB); a doc holds up to ${DOC_ASSET_DOC_MAX_FILES} images and ${DOC_ASSET_DOC_MAX_BYTES / 1024 / 1024} MB. Split the PDF into smaller docs.`, files: out.files, bytes: out.bytes, limit_files: DOC_ASSET_DOC_MAX_FILES, limit_bytes: DOC_ASSET_DOC_MAX_BYTES };
+}
+
+// A version about to be stored: no reader's key in it, every image it names
+// for this doc stored, and those images committed in the ledger (from then
+// on the cleanup never takes them). Returns { ok, html, count } or
+// { ok: false, status, body }. `commit: false` only checks (a route refusing
+// early, before it claims anything). A save that fails after the commit
+// leaves committed files no version names: counted against the doc, deleted
+// with it, never a version whose image is gone.
 async function finalizeDocAssets(env, slug, html, { commit = true } = {}) {
   const { files, html: clean } = docAssetRefs(html, slug);
   if (!files.size) return { ok: true, html: clean, count: 0 };
@@ -29027,52 +29226,87 @@ async function finalizeDocAssets(env, slug, html, { commit = true } = {}) {
     return { ok: false, status: 413, body: { error: 'doc_assets_too_many', limit: DOC_ASSET_DOC_MAX_FILES, message: `A doc can show up to ${DOC_ASSET_DOC_MAX_FILES} stored images; this version names ${files.size}.` } };
   }
   const names = [...files];
-  for (let i = 0; commit && i < names.length; i += 1000) {
-    await env.DOCS.delete(names.slice(i, i + 1000).map((f) => docAssetPendingKey(slug, f)));
-  }
+  const missingBody = (missing) => ({ ok: false, status: 409, body: { error: 'doc_assets_missing', missing: missing.slice(0, 10), count: missing.length, message: `${missing.length} image${missing.length === 1 ? '' : 's'} this version shows ${missing.length === 1 ? 'is' : 'are'} not stored for this doc (an upload that never finished, or one older than a day). Upload ${missing.length === 1 ? 'it' : 'them'} again, then save.` } });
   const stored = await docAssetFiles(env, slug);
-  const missing = names.filter((f) => !stored.has(f));
-  if (missing.length) {
-    return { ok: false, status: 409, body: { error: 'doc_assets_missing', missing: missing.slice(0, 10), count: missing.length, message: `${missing.length} image${missing.length === 1 ? '' : 's'} this version shows ${missing.length === 1 ? 'is' : 'are'} not stored for this doc (an upload that never finished, or one older than a day). Upload ${missing.length === 1 ? 'it' : 'them'} again, then save.` } };
-  }
+  const absent = names.filter((f) => !stored.has(f));
+  if (absent.length) return missingBody(absent);
+  if (!commit) return { ok: true, html: clean, count: files.size };
+  const out = await docAssetLedger(env, slug, { kind: 'commit', files: names });
+  if (!out) return docAssetUnavailable();
+  if (out.missing && out.missing.length) return missingBody(out.missing);
   return { ok: true, html: clean, count: files.size };
 }
 
-// A copy of a doc (duplicate) gets its own copies of the assets its version
-// names, under the new slug, already committed.
-async function copyDocAssets(env, fromSlug, toSlug, html) {
+// A copy of a doc (duplicate) gets its own copies of the images its version
+// shows, under the new slug, uploaded as the duplicating account: counted
+// against its hourly uploads, pending in the new slug's ledger as its own
+// (finalizeDocAssets commits them with the copy's version). A copy that
+// fails part way leaves pending files the cleanup deletes. Bounded: at most
+// DOC_ASSET_COPY_MAX images, copied in this request.
+async function copyDocAssets(env, fromSlug, toSlug, html, by) {
   const { files, html: clean } = docAssetRefs(html, fromSlug);
-  if (!files.size) return { html: clean, copied: 0 };
-  let copied = 0;
-  const names = [...files];
-  for (let i = 0; i < names.length; i += 6) {
-    await Promise.all(names.slice(i, i + 6).map(async (file) => {
-      const obj = await env.DOCS.get(docAssetKey(fromSlug, file));
-      if (!obj) return;
-      const bytes = obj.body && typeof obj.arrayBuffer !== 'function' ? obj.body : new Uint8Array(await obj.arrayBuffer());
-      await env.DOCS.put(docAssetKey(toSlug, file), bytes, { httpMetadata: { contentType: DOC_ASSET_EXT_TYPES[file.split('.').pop()] } });
-      copied += 1;
-    }));
+  if (!files.size) return { ok: true, html: clean, copied: 0 };
+  const refuse = (status, body) => ({ ok: false, status, body });
+  if (files.size > DOC_ASSET_COPY_MAX) {
+    return refuse(413, { error: 'doc_assets_too_many', limit: DOC_ASSET_COPY_MAX, message: `This version shows ${files.size} stored images; a duplicate copies up to ${DOC_ASSET_COPY_MAX}.` });
   }
-  return { html: clean.split(`/d/${fromSlug}/assets/`).join(`/d/${toSlug}/assets/`), copied };
+  const source = await docAssetFiles(env, fromSlug);
+  const names = [...files].filter((f) => source.has(f));
+  if (names.length) {
+    if (await docAssetRateLimited(env, by, names.length)) {
+      return refuse(429, { error: 'rate_limited', message: `Copying this doc's ${names.length} images would pass ${DOC_ASSET_PER_HOUR} images an hour. Try again later.` });
+    }
+    const reserved = await docAssetLedger(env, toSlug, { kind: 'reserve', by, items: names.map((file) => ({ file, bytes: source.get(file).size || 1 })), max_files: DOC_ASSET_DOC_MAX_FILES, max_bytes: DOC_ASSET_DOC_MAX_BYTES });
+    if (!reserved) return refuse(503, docAssetUnavailable().body);
+    if (reserved.full) return refuse(413, docAssetFullBody(reserved));
+    if (reserved.busy) return refuse(409, { error: 'doc_asset_busy', message: 'The doc image store is busy with this doc. Try again in a minute.' });
+    await env.DOCS.put(docAssetMarkerKey(toSlug, Date.now()), '');
+    for (let i = 0; i < names.length; i += 6) {
+      await Promise.all(names.slice(i, i + 6).map(async (file) => {
+        const obj = await env.DOCS.get(docAssetKey(fromSlug, file));
+        if (!obj) return;
+        const bytes = new Uint8Array(await obj.arrayBuffer());
+        await env.DOCS.put(docAssetKey(toSlug, file), bytes, { httpMetadata: { contentType: DOC_ASSET_EXT_TYPES[file.split('.').pop()] }, customMetadata: { by: String(by).slice(0, 96) } });
+      }));
+    }
+  }
+  return { ok: true, html: clean.split(`/d/${fromSlug}/assets/`).join(`/d/${toSlug}/assets/`), copied: names.length };
 }
 
 // The key a frame response gives the doc's asset paths: AES-GCM over
-// { s: slug, i: session id, e: expiry } under a key derived from the server
-// secret. The IV is derived from the claims, so one reader gets the same key
-// for a whole window and the browser cache keeps the pages.
+// { s: slug, h: session handle, e: expiry } under a key derived from the
+// server secret. The IV is derived from the claims, so one reader gets the
+// same key for a whole window and the browser cache keeps the pages.
 async function docAssetCipher(env) {
   const secret = mcpUploadSecret(env);
   if (!secret) return null;
-  const raw = await hmacBytes(secret, 'tdoc-doc-asset-key-v1');
+  const raw = await hmacBytes(secret, 'tdoc-doc-asset-key-v2');
   const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-  return { key, ivKey: await hmacBytes(secret, 'tdoc-doc-asset-iv-v1') };
+  return { key, ivKey: await hmacBytes(secret, 'tdoc-doc-asset-iv-v2'), handleKey: await hmacBytes(secret, 'tdoc-doc-asset-handle-v1') };
 }
+function docAssetExpiry(now) { return (Math.floor(now / DOC_ASSET_KEY_WINDOW) + 2) * DOC_ASSET_KEY_WINDOW; }
+// Handles this isolate has already written to a ledger (slug\nh -> until).
+const DOC_ASSET_HANDLES = new Map();
 async function docAssetToken(env, slug, sid, now = Date.now()) {
   const cipher = await docAssetCipher(env);
   if (!cipher) return '';
-  const e = (Math.floor(now / DOC_ASSET_KEY_WINDOW) + 2) * DOC_ASSET_KEY_WINDOW;
-  const claims = JSON.stringify({ s: slug, i: /^[a-f0-9]{1,128}$/.test(String(sid || '')) ? sid : '', e });
+  const e = docAssetExpiry(now);
+  let h = '';
+  if (/^[a-f0-9]{1,128}$/.test(String(sid || ''))) {
+    h = b64urlBytes((await hmacBytes(cipher.handleKey, `${slug}\n${sid}\n${e}`)).slice(0, 24));
+    const memo = `${slug}\n${h}`;
+    if (DOC_ASSET_HANDLES.get(memo) !== e) {
+      // No handle stored: the key is a logged-out reader's (it opens a
+      // doc's images only where the doc is open to anyone with the link).
+      const out = await docAssetLedger(env, slug, { kind: 'handle', h, sid, until: e });
+      if (!out) h = '';
+      else {
+        if (DOC_ASSET_HANDLES.size > 5000) DOC_ASSET_HANDLES.clear();
+        DOC_ASSET_HANDLES.set(memo, e);
+      }
+    }
+  }
+  const claims = JSON.stringify({ s: slug, h, e });
   const iv = (await hmacBytes(cipher.ivKey, claims)).slice(0, 12);
   const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('doc-asset') }, cipher.key, new TextEncoder().encode(claims)));
   const out = new Uint8Array(12 + sealed.length);
@@ -29088,7 +29322,7 @@ async function docAssetTokenClaims(env, token, now = Date.now()) {
     const bytes = bytesFromB64url(token);
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: new TextEncoder().encode('doc-asset') }, cipher.key, bytes.slice(12));
     const claims = JSON.parse(new TextDecoder().decode(plain));
-    if (!claims || typeof claims.s !== 'string' || typeof claims.i !== 'string' || !(Number(claims.e) > now)) return null;
+    if (!claims || typeof claims.s !== 'string' || typeof claims.h !== 'string' || !(Number(claims.e) > now)) return null;
     return claims;
   } catch { return null; }
 }
@@ -29102,22 +29336,28 @@ async function docAssetKeyed(env, slug, html, sid) {
 }
 
 // GET/HEAD /d/<slug>/assets/<file>: the doc's gate, by cookie / token, or
-// as the session the key names. A verdict for a key is remembered for 15
-// seconds per isolate (a 300-page doc is 300 requests), so losing access
-// reaches images that are still loading within that.
+// as the session the key names; then the ledger, which serves committed
+// files only. A key's verdict is remembered for DOC_ASSET_VERDICT_MS per
+// isolate (a 300-page doc is 300 requests), so losing access reaches images
+// that are still loading within that; a committed file stays committed, so
+// that answer is remembered as long as the isolate lives.
 const DOC_ASSET_VERDICTS = new Map();
+const DOC_ASSET_COMMITTED = new Set();
 function docAssetVerdictMs(env) {
   const n = Number(env && env.TDOC_DOC_ASSET_VERDICT_MS);
   return Number.isFinite(n) && n >= 0 ? n : 15 * 1000;
 }
 async function handleDocAssetGet(env, req, url, slug, file) {
-  const deny = (status) => new Response(status === 404 ? 'Not found' : 'Not available', {
+  const deny = (status) => new Response(status === 404 ? 'Not found' : (status === 503 ? 'Try again' : 'Not available'), {
     status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });
   if (!isValidSlug(slug) || !DOC_ASSET_FILE_RE.test(file)) return deny(404);
   // A slug no doc has (yet): its pending uploads are nobody's to read.
   const record = await loadDocRecord(env, slug);
   if (!record) return deny(404);
+  // Per doc, not per slug: a slug purged and made again is another doc.
+  const committedKey = `${slug}/${String(record.created || '')}/${file}`;
+  let committed = DOC_ASSET_COMMITTED.has(committedKey);
   let gate = await enforceDocAccess(env, req, slug, null);
   if (!gate.ok && !gate.gone) {
     const k = url.searchParams.get('k') || '';
@@ -29128,15 +29368,34 @@ async function handleDocAssetGet(env, req, url, slug, file) {
     } else if (k) {
       const claims = await docAssetTokenClaims(env, k, now);
       if (claims && claims.s === slug) {
-        const as = new Request(url.origin + '/', { headers: claims.i ? { Cookie: `tdoc_sid=${claims.i}` } : {} });
-        const again = await enforceDocAccess(env, as, slug, null);
-        if (again.ok) gate = again;
+        let sid = '';
+        if (claims.h) {
+          const out = await docAssetLedger(env, slug, { kind: 'serve', file, h: claims.h });
+          if (!out) return deny(503);
+          sid = out.sid;
+          if (out.committed) committed = true;
+        }
+        // A handle the ledger does not know (expired, or the doc was
+        // purged and made again) is no session: refused as one.
+        if (!claims.h || sid) {
+          const as = new Request(url.origin + '/', { headers: sid ? { Cookie: `tdoc_sid=${sid}` } : {} });
+          const again = await enforceDocAccess(env, as, slug, null);
+          if (again.ok) gate = again;
+        }
       }
       if (DOC_ASSET_VERDICTS.size > 2000) DOC_ASSET_VERDICTS.clear();
       if (docAssetVerdictMs(env)) DOC_ASSET_VERDICTS.set(`${slug}\n${k}`, { ok: !!gate.ok, until: now + docAssetVerdictMs(env) });
     }
   }
   if (!gate.ok) return deny(gate.gone ? 404 : (gate.response && gate.response.status) || 403);
+  if (!committed) {
+    const out = await docAssetLedger(env, slug, { kind: 'serve', file });
+    if (!out) return deny(503);
+    committed = !!out.committed;
+  }
+  if (!committed) return deny(404);
+  if (DOC_ASSET_COMMITTED.size > 20000) DOC_ASSET_COMMITTED.clear();
+  DOC_ASSET_COMMITTED.add(committedKey);
   const key = docAssetKey(slug, file);
   const headers = {
     'Content-Type': DOC_ASSET_EXT_TYPES[file.split('.').pop()],
@@ -29166,7 +29425,8 @@ async function handleDocAssetGet(env, req, url, slug, file) {
 // Content-Type (image/jpeg, image/png or image/webp; checked against the
 // bytes). By whoever may write the doc: the browser editor's session (same
 // origin), or an account / upload token (tdoc-publish), which may also name
-// a slug no doc has yet (its first publish comes after its pages). Answers
+// a slug no doc has yet (its first publish comes after its pages); such an
+// upload is the uploader's own until a version names it. Answers
 // { ok, url, file, bytes, existed }; `url` is what the HTML names.
 async function handleDocAssetPut(env, req, url) {
   const refuse = (status, error, message, extra = {}) => json({ ok: false, error, message, ...extra }, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -29182,15 +29442,22 @@ async function handleDocAssetPut(env, req, url) {
     if (!auth.ok) return auth.response;
     const gate = await requireDocWriteAccess(env, auth.actor, slug, { create: true });
     if (!gate.ok) return gate.response;
+    // What /api/upload refuses a token, before it stores anything: an
+    // answer-only or suggestions-only run, a feedback space, a doc another
+    // agent wrote.
+    const locked = gate.meta ? await publishLockRefusal(env, req, auth.actor, slug, gate.meta) : null;
+    if (locked) return locked;
     const spaceRefusal = feedbackSpaceVersionRefusal(gate.meta);
     if (spaceRefusal) return spaceRefusal;
+    const authorship = agentWriteRefusal(gate.meta, auth.actor);
+    if (authorship) return agentWriteRefusalResponse(env, gate.meta, authorship);
     accountKey = (auth.actor && auth.actor.account_id) || 'admin';
   } else {
     // A cookie may only be spent by tdoc's own pages.
     if ((req.headers.get('origin') || '') !== url.origin) return refuse(403, 'forbidden', 'Cross-site upload refused.');
     const auth = await authorizeDocEdit(req, env, slug);
     if (!auth.ok) return auth.response;
-    accountKey = (auth.session && auth.session.account_id) || actorKey(auth.session) || 'session';
+    accountKey = await docAssetSessionKey(env, auth.session);
   }
   const declared = Number(req.headers.get('content-length') || 0);
   if (declared && (!Number.isFinite(declared) || declared > DOC_ASSET_FILE_MAX)) {
@@ -29199,59 +29466,73 @@ async function handleDocAssetPut(env, req, url) {
   const bytes = await mcpReadCapped(req, DOC_ASSET_FILE_MAX);
   if (!bytes) return refuse(413, 'doc_asset_too_large', `An image may be at most ${DOC_ASSET_FILE_MAX / 1024 / 1024} MB.`, { limit: DOC_ASSET_FILE_MAX });
   if (!bytes.length || !mcpUploadContentOk(type, bytes)) return refuse(400, 'invalid_image', `The bytes are not a ${ext.toUpperCase()} image.`);
-  if (await rateLimited(env, `doc-asset:${String(accountKey).slice(0, 96)}`, DOC_ASSET_PER_HOUR, 3600)) {
+  if (await docAssetRateLimited(env, accountKey)) {
     return refuse(429, 'rate_limited', `At most ${DOC_ASSET_PER_HOUR} images an hour. Try again later.`);
   }
   const file = `${[...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('')}.${ext}`;
   const key = docAssetKey(slug, file);
-  const answer = (existed) => json({ ok: true, url: docAssetPath(slug, file), file, bytes: bytes.length, existed }, { headers: { 'Cache-Control': 'no-store' } });
-  if (await env.DOCS.head(key)) {
-    // Still pending: its day starts again, so the commit coming finds it.
-    const pending = docAssetPendingKey(slug, file);
-    if (await env.DOCS.head(pending)) await env.DOCS.put(pending, '');
-    return answer(true);
-  }
-  const stored = await docAssetFiles(env, slug);
-  let total = 0;
-  for (const info of stored.values()) total += info.size;
-  if (stored.size + 1 > DOC_ASSET_DOC_MAX_FILES || total + bytes.length > DOC_ASSET_DOC_MAX_BYTES) {
-    return refuse(413, 'doc_assets_full', `This doc already stores ${stored.size} images (${Math.round(total / 1024 / 1024)} MB); a doc holds up to ${DOC_ASSET_DOC_MAX_FILES} images and ${DOC_ASSET_DOC_MAX_BYTES / 1024 / 1024} MB. Split the PDF into smaller docs.`, { files: stored.size, bytes: total, limit_files: DOC_ASSET_DOC_MAX_FILES, limit_bytes: DOC_ASSET_DOC_MAX_BYTES });
-  }
-  // The mark first: an asset is never stored without one until a commit.
-  await env.DOCS.put(docAssetPendingKey(slug, file), '');
-  await env.DOCS.put(key, bytes, { httpMetadata: { contentType: type }, customMetadata: { by: String(accountKey).slice(0, 96) } });
-  return answer(false);
+  const now = Date.now();
+  // The ledger first: the limit check and the pending row are one step.
+  const reserved = await docAssetLedger(env, slug, { kind: 'reserve', by: String(accountKey).slice(0, 120), items: [{ file, bytes: bytes.length }], max_files: DOC_ASSET_DOC_MAX_FILES, max_bytes: DOC_ASSET_DOC_MAX_BYTES, now });
+  if (!reserved) return refuse(503, 'doc_assets_unavailable', 'The doc image store could not be reached just now. Try again.');
+  if (reserved.busy) return refuse(409, 'doc_asset_busy', 'This image is being cleaned up from an older upload. Try again in a minute.');
+  if (reserved.full) { const b = docAssetFullBody(reserved); return refuse(413, b.error, b.message, b); }
+  // Its cleanup marker (this hour, this slug), unless the doc has it already.
+  if (reserved.pending) await env.DOCS.put(docAssetMarkerKey(slug, now), '');
+  const existed = !!(await env.DOCS.head(key));
+  if (!existed) await env.DOCS.put(key, bytes, { httpMetadata: { contentType: type }, customMetadata: { by: String(accountKey).slice(0, 96) } });
+  return json({ ok: true, url: docAssetPath(slug, file), file, bytes: bytes.length, existed }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
-// The hourly cron: assets still marked pending a day after their upload are
-// deleted, mark and all. A bounded batch per run.
+// The hourly cron: pending uploads a day old that no version took. Markers
+// sort by hour, so the oldest come first and a pile of fresh ones never
+// hides an expired one; at most DOC_ASSET_PURGE_SLUGS slugs a run, the rest
+// next hour. A slug whose ledger cannot be reached keeps its marker.
 async function purgeExpiredDocAssets(env, now = Date.now()) {
-  if (!env || !env.DOCS || typeof env.DOCS.list !== 'function') return { deleted: 0 };
-  const pending = await r2ListAll(env, DOC_ASSET_PENDING_PREFIX, 20);
-  const doomed = [];
-  for (const [key, info] of pending) {
-    if (!info.uploaded || info.uploaded + DOC_ASSET_PENDING_TTL >= now) continue;
-    const rest = key.slice(DOC_ASSET_PENDING_PREFIX.length);
-    const slash = rest.indexOf('/');
-    const slug = rest.slice(0, slash);
-    const file = rest.slice(slash + 1);
-    if (slash > 0 && isValidSlug(slug) && DOC_ASSET_FILE_RE.test(file)) doomed.push(docAssetKey(slug, file));
-    doomed.push(key);
+  if (!env || !env.DOCS || typeof env.DOCS.list !== 'function' || !env.COMMENTS) return { deleted: 0, slugs: 0 };
+  const before = now - DOC_ASSET_PENDING_TTL;
+  // A marker of hour H holds uploads up to H+1h: all lapsed once H is
+  // earlier than the hour of `before`.
+  const cutoff = docAssetHour(before);
+  let deleted = 0, slugs = 0, cursor;
+  for (let page = 0; page < 20 && slugs < DOC_ASSET_PURGE_SLUGS; page++) {
+    const listed = await env.DOCS.list({ prefix: DOC_ASSET_PENDING_PREFIX, ...(cursor ? { cursor } : {}) });
+    let done = false;
+    for (const o of listed.objects || []) {
+      const rest = String(o.key).slice(DOC_ASSET_PENDING_PREFIX.length);
+      const [hour, slug] = rest.split('/');
+      if (!/^\d{10}$/.test(hour || '')) { await env.DOCS.delete(o.key); continue; }
+      if (hour >= cutoff) { done = true; break; }
+      if (slugs >= DOC_ASSET_PURGE_SLUGS) { done = true; break; }
+      slugs += 1;
+      if (isValidSlug(slug || '')) {
+        const out = await docAssetLedger(env, slug, { kind: 'expire', before, now });
+        if (!out) continue;
+        const doomed = (out.doomed || []).filter((f) => DOC_ASSET_FILE_RE.test(f));
+        for (let i = 0; i < doomed.length; i += 1000) await env.DOCS.delete(doomed.slice(i, i + 1000).map((f) => docAssetKey(slug, f)));
+        if (doomed.length) await docAssetLedger(env, slug, { kind: 'reap', files: doomed });
+        deleted += doomed.length;
+      }
+      await env.DOCS.delete(o.key);
+    }
+    if (done || !listed.truncated || !listed.cursor) break;
+    cursor = listed.cursor;
   }
-  for (let i = 0; i < doomed.length; i += 1000) await env.DOCS.delete(doomed.slice(i, i + 1000));
-  return { deleted: doomed.length };
+  return { deleted, slugs };
 }
-// Everything a doc stores beside its versions, when the doc itself goes.
+// Everything a doc stores beside its versions, when the doc itself goes (its
+// cleanup markers lapse on their own).
 async function deleteDocAssets(env, slug) {
-  for (const prefix of [`${DOC_ASSET_PREFIX}${slug}/`, `${DOC_ASSET_PENDING_PREFIX}${slug}/`]) {
-    let cursor;
-    do {
-      const r = await env.DOCS.list({ prefix, ...(cursor ? { cursor } : {}) });
-      const keys = (r.objects || []).map((o) => o.key);
-      if (keys.length) await env.DOCS.delete(keys);
-      cursor = r.truncated ? r.cursor : undefined;
-    } while (cursor);
-  }
+  let cursor;
+  do {
+    const r = await env.DOCS.list({ prefix: `${DOC_ASSET_PREFIX}${slug}/`, ...(cursor ? { cursor } : {}) });
+    const keys = (r.objects || []).map((o) => o.key);
+    if (keys.length) await env.DOCS.delete(keys);
+    cursor = r.truncated ? r.cursor : undefined;
+  } while (cursor);
+  await docAssetLedger(env, slug, { kind: 'drop' });
+  for (const k of DOC_ASSET_COMMITTED) if (k.startsWith(`${slug}/`)) DOC_ASSET_COMMITTED.delete(k);
+  for (const k of DOC_ASSET_HANDLES.keys()) if (k.startsWith(`${slug}\n`)) DOC_ASSET_HANDLES.delete(k);
 }
 
 // What a relative reference names, the way a file on disk would resolve it
@@ -32769,8 +33050,20 @@ const tdocHandlers = {
       };
       incoming = stampHostedOwnership(incoming, actor);
 
-      // The copy gets its own copies of the stored images it shows.
-      const dupAssets = await copyDocAssets(env, slug, newSlug, rawHtml);
+      // The copy gets its own copies of the stored images it shows, uploaded
+      // as this account (its hourly limit; pending until committed below, so
+      // a copy that stops part way is cleaned up).
+      let dupAssets;
+      try {
+        dupAssets = await copyDocAssets(env, slug, newSlug, rawHtml, actor.account_id || await docAssetSessionKey(env, session));
+        if (dupAssets.ok && dupAssets.copied) {
+          const committed = await finalizeDocAssets(env, newSlug, dupAssets.html);
+          if (!committed.ok) dupAssets = committed;
+        }
+      } catch (e) {
+        dupAssets = { ok: false, status: 500, body: { error: 'doc_assets_copy_failed', message: e.message || String(e) } };
+      }
+      if (!dupAssets.ok) return json(dupAssets.body, { status: dupAssets.status });
       const { html: stampedHtml, sha: dupSha } = await prepareDocVersion(dupAssets.html);
       incoming.versions[0].sha = dupSha;
       const r2Key = `docs/${newSlug}/v1/index.html`;

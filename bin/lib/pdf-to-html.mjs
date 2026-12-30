@@ -29,6 +29,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -204,6 +205,10 @@ function storedPdf(file, { range, chosen, count, words, warnings, docTitle, maxB
       sections.push(pageSection(n, chosen[i], `${PAGES_DIR}/${name}`, { lazy: true }));
     }
     const html = documentHtml(docTitle, sections);
+    // Where the pages came from: on a server that stores no doc images,
+    // tdoc-publish makes them again inlined (bin/lib/doc-assets.mjs), if the
+    // HTML is still this one.
+    fs.writeFileSync(path.join(assetsDir, 'source.json'), JSON.stringify({ pdf: path.resolve(file), pages: pageSpec || '', title: docTitle, sha: crypto.createHash('sha256').update(html).digest('hex') }));
     const step = STORE_RENDER_STEPS[lowest];
     if (lowest) warnings.push(`some pages rendered at ${step.dpi} dpi to keep the doc's images under ${STORE_MAX_BYTES / 1024 / 1024} MB.`);
     return { html, pages: count, first: range.first, words, step, warnings, bytes: Buffer.byteLength(html), stored: true, images, imageBytes: total };

@@ -859,10 +859,6 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
   });
 }
 
-// Single source of truth for slug validation. Every route that turns a slug
-// into a filesystem path MUST run it through here first — otherwise
-// `slug=../../etc` escapes ROOT via path.join (confirmed path-traversal on the
-// comment routes). Returns the slug if safe, else null.
 // A request body as bytes, at most `maxBytes` (doc images).
 const LOCAL_ASSET_FILE_MAX = 4 * 1024 * 1024;
 const LOCAL_ASSET_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
@@ -880,6 +876,10 @@ function readRawBody(req, maxBytes) {
   });
 }
 
+// Single source of truth for slug validation. Every route that turns a slug
+// into a filesystem path MUST run it through here first — otherwise
+// `slug=../../etc` escapes ROOT via path.join (confirmed path-traversal on the
+// comment routes). Returns the slug if safe, else null.
 function safeSlug(slug) {
   return (typeof slug === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(slug)) ? slug : null;
 }

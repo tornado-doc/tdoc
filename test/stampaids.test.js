@@ -249,8 +249,9 @@ t('LINEAR: the 2 MB worst cases possible before sheets: linear (55-170 ms on a l
 
 (async () => {
   // prepareDocVersion: the reader block (absent from the worker sandbox here,
-  // so readerCssSource is empty), stampAids and the version's sha256.
-  const prep = new Function(`${helpers}\n${sliceFn(newSrc, 'stampAids')}\nconst READER_BLOCK_RE = /<style[^>]*\\bid="tdoc-reader"/i;\n${sliceFn(newSrc, 'hasReaderBlock')}\nfunction readerCssSource() { return ''; }\n${newSrc.slice(newSrc.indexOf('async function sha256Hex('), newSrc.indexOf('\n}\n', newSrc.indexOf('async function sha256Hex(')) + 2)}\n${newSrc.slice(newSrc.indexOf('async function prepareDocVersion('), newSrc.indexOf('\n}\n', newSrc.indexOf('async function prepareDocVersion(')) + 2)}\nreturn prepareDocVersion;`)();
+  // so readerCssSource is empty), stampAids, the version's sha256, and the
+  // strip of doc-asset keys (stripDocAssetKeys).
+  const prep = new Function(`${helpers}\n${sliceFn(newSrc, 'stampAids')}\nconst READER_BLOCK_RE = /<style[^>]*\\bid="tdoc-reader"/i;\n${sliceFn(newSrc, 'hasReaderBlock')}\nfunction readerCssSource() { return ''; }\n${newSrc.match(/^const DOC_ASSET_ANY_KEYED_RE = .*$/m)[0]}\n${sliceFn(newSrc, 'stripDocAssetKeys')}\n${newSrc.slice(newSrc.indexOf('async function sha256Hex('), newSrc.indexOf('\n}\n', newSrc.indexOf('async function sha256Hex(')) + 2)}\n${newSrc.slice(newSrc.indexOf('async function prepareDocVersion('), newSrc.indexOf('\n}\n', newSrc.indexOf('async function prepareDocVersion(')) + 2)}\nreturn prepareDocVersion;`)();
   const html = '<!doctype html><html><head><title>t</title></head><body>' + `<table data-tdoc-sheet><tr><td>${'x'.repeat(95)}</td></tr></table>\n`.repeat(60000) + '</body></html>';
   let best = Infinity;
   for (let k = 0; k < 3; k++) { const t0 = process.hrtime.bigint(); await prep(html); best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6); }

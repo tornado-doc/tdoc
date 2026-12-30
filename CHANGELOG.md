@@ -19,10 +19,15 @@ file and `.claude-plugin/plugin.json`.
   doc's own gate on every request: link sharing, sign-in, invites, teams,
   Trash, deleted accounts); the sandboxed doc frame reads them with a
   per-reader key the frame response adds, which only opens that doc and is
-  never stored. Older versions keep their images; a duplicate gets its own
-  copies; purging the doc deletes them. Limits: 4 MB a file, 1000 files and
-  250 MB a doc, 1500 uploads an hour an account; uploads no version names are
-  deleted after a day by the hourly cron.
+  never stored (every save strips keys, for any doc). An upload is its
+  uploader's own until a version names it: only committed images are served,
+  and someone else's uploads to a slug never count against its doc. Older
+  versions keep their images; a duplicate gets its own copies (counted
+  against the duplicating account); purging the doc deletes them. Limits:
+  4 MB a file, 1000 files and 250 MB a doc, 1500 uploads an hour an account;
+  uploads no version names are deleted after a day by the hourly cron. On a
+  server that does not store images, `tdoc-publish` inlines the pages instead
+  (up to 50), with a notice.
 
 - **Import a PDF in the browser (dev mode, flag `pdfImport`).** New › Doc ›
   Import a PDF, or a PDF dropped on My docs, makes the same doc as

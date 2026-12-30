@@ -114,14 +114,20 @@ class FakeR2 {
     if (keys.length > 1000) throw new Error('R2 delete takes at most 1000 keys');
     for (const key of keys) { this.map.delete(key); this.uploaded.delete(key); }
   }
-  async list({ prefix = '' } = {}) {
+  // As R2: keys in lexicographic order, at most `limit` (1,000) a page, the
+  // rest behind `cursor` (here the last key returned).
+  async list({ prefix = '', limit = 1000, cursor = '' } = {}) {
     if (this.throwList) throw new Error('forced R2 list failure');
+    const keys = [...this.map.keys()].filter(k => k.startsWith(prefix) && (!cursor || k > cursor)).sort();
+    const page = keys.slice(0, Math.max(1, Math.min(1000, Number(limit) || 1000)));
+    const truncated = keys.length > page.length;
     return {
-      objects: [...this.map.keys()].filter(k => k.startsWith(prefix)).map(key => {
+      objects: page.map(key => {
         const v = this.map.get(key);
         return { key, size: typeof v === 'string' ? Buffer.byteLength(v) : v.byteLength, uploaded: this.uploaded.get(key) || new Date(0) };
       }),
-      truncated: false,
+      truncated,
+      ...(truncated ? { cursor: page[page.length - 1] } : {}),
     };
   }
 }
