@@ -220,12 +220,20 @@ async function pdfDocHtml() {
     // Page 1's lower half has no words (the figure of a real PDF).
     const pageBox = async (page, frame, n, fx0, fy0, fx1, fy1) => {
       const frameBox = await page.locator('iframe.tdoc-doc-frame').boundingBox();
-      const r = await frame.evaluate((n) => {
+      // The region asked for is brought to the middle of the view, not the
+      // page: a page is taller than the window at 1280 (a PDF doc is a
+      // 900px-wide custom design), so centring the page would put a region
+      // near its top or bottom off screen.
+      const r = await frame.evaluate(({ n, fy0, fy1 }) => {
         const el = document.querySelector(`#pdf-page-${n}`);
-        el.scrollIntoView({ block: 'center' });
+        const mark = document.createElement('i');
+        mark.style.cssText = `position:absolute;left:0;width:1px;top:${fy0 * 100}%;height:${(fy1 - fy0) * 100}%`;
+        el.appendChild(mark);
+        mark.scrollIntoView({ block: 'center' });
+        mark.remove();
         const b = el.getBoundingClientRect();
         return { left: b.left, top: b.top, width: b.width, height: b.height };
-      }, n);
+      }, { n, fy0, fy1 });
       return {
         x0: frameBox.x + r.left + r.width * fx0, y0: frameBox.y + r.top + r.height * fy0,
         x1: frameBox.x + r.left + r.width * fx1, y1: frameBox.y + r.top + r.height * fy1,
