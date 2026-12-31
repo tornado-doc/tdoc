@@ -1,5 +1,6 @@
 // Customer-owned team backups: admin boundary, encrypted credentials,
-// S3-compatible writes, queue retries, and move/delete tombstones.
+// S3-compatible writes, queue retries, move/delete tombstones, and a PDF
+// doc's committed page images (docs/<slug>/assets/, paged, not re-sent).
 
 const { loadWorker, makeEnv, req } = require('./helpers/worker-harness.js');
 
@@ -157,6 +158,72 @@ async function seedDoc(env, slug, owner) {
       const copy = new TextDecoder().decode(remote.find((x) => x.url.endsWith('/docs/plan/comments.json')).init.body);
       assert(copy.includes('Please clarify this.'), 'comment missing from the copy');
       assert(!copy.includes('account_id') && !copy.includes('github_id'), `account ids leaked into the backup: ${copy}`);
+    });
+
+    await t("a PDF doc's committed page images are copied beside it, paged, never a pending upload, and not re-sent", async () => {
+      const nodeCrypto = require('crypto');
+      const jpeg = (seed) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), nodeCrypto.createHash('sha256').update(String(seed)).digest(), Buffer.from([0xff, 0xd9])]);
+      const fileOf = (bytes) => `${nodeCrypto.createHash('sha256').update(bytes).digest('hex')}.jpg`;
+      const ledger = (op) => env.COMMENTS.get('__tdoc-assets__:deck').fetch('https://do/doc-assets', { method: 'POST', body: JSON.stringify({ slug: '__tdoc-assets__:deck', op }) }).then((r) => r.json());
+      await seedDoc(env, 'deck', 'alice');
+      const committed = [];
+      for (let i = 0; i < 12; i++) {
+        const bytes = jpeg(`page-${i}`);
+        const file = fileOf(bytes);
+        committed.push(file);
+        await env.DOCS.put(`doc-assets/deck/${file}`, new Uint8Array(bytes));
+      }
+      const pendingBytes = jpeg('not-saved-yet');
+      const pending = fileOf(pendingBytes);
+      await env.DOCS.put(`doc-assets/deck/${pending}`, new Uint8Array(pendingBytes));
+      await ledger({ kind: 'reserve', by: 'acct-alice', items: [...committed, pending].map((file) => ({ file, bytes: 38 })), max_files: 1000, max_bytes: 1e9 });
+      await ledger({ kind: 'commit', files: committed });
+      await env.DOCS.put('docs/deck/v1/index.html', committed.map((f) => `<img src="/d/deck/assets/${f}">`).join(''));
+      await call('/api/team/move', { method: 'POST', cookie: alice, body: { slugs: ['deck'], team: team.id } });
+      const run = async () => {
+        let job;
+        let messages = 0;
+        while ((job = sent.findIndex((x) => x.kind === 'doc' && x.slug === 'deck')) !== -1) {
+          const [body] = sent.splice(job, 1);
+          messages++;
+          let acked = false;
+          await worker.queue({ messages: [{ body, ack: () => { acked = true; }, retry: () => { throw new Error('unexpected retry'); } }] }, env);
+          assert(acked, `job not acknowledged: ${JSON.stringify(body)}`);
+        }
+        return messages;
+      };
+      remote.length = 0;
+      const messages = await run();
+      assert(messages === 2, `12 images take two messages (10 a message), took ${messages}`);
+      const assetPuts = remote.filter((x) => /\/docs\/deck\/assets\//.test(x.url));
+      assert(assetPuts.length === 12, `copied ${assetPuts.length} images`);
+      for (const file of committed) assert(assetPuts.some((x) => x.url.endsWith(`/docs/deck/assets/${file}`)), `missing ${file}`);
+      assert(!remote.some((x) => x.url.includes(pending)), 'a pending upload was copied');
+      const put = assetPuts[0];
+      assert(put.init.headers['Content-Type'] === 'image/jpeg', `type ${put.init.headers['Content-Type']}`);
+      assert(remote.filter((x) => x.url.endsWith('/docs/deck/v1/index.html')).length === 1, 'the doc objects were copied again on the image message');
+      const manifest = JSON.parse(new TextDecoder().decode(remote.filter((x) => x.url.endsWith('/docs/deck/manifest.json')).pop().init.body));
+      assert(manifest.assets && manifest.assets.url_prefix === '/d/deck/assets/' && manifest.assets.path_prefix === 'docs/deck/assets/', JSON.stringify(manifest.assets));
+      const entries = manifest.objects.filter((o) => o.url_path);
+      assert(entries.length === 12 && entries.every((o) => o.path === `docs/deck/assets/${o.url_path.split('/').pop()}` && o.sha256 === o.url_path.split('/').pop().split('.')[0]), JSON.stringify(entries.slice(0, 2)));
+      assert(manifest.objects.some((o) => o.path === 'docs/deck/v1/index.html'), 'doc object missing from the manifest');
+      // A later publish copies the doc again but not the images it has.
+      remote.length = 0;
+      sent.push({ v: 1, kind: 'doc', team: team.id, slug: 'deck' });
+      assert(await run() === 1, 'one message when nothing new');
+      assert(!remote.some((x) => /\/docs\/deck\/assets\//.test(x.url)), 'images re-sent');
+      const again = JSON.parse(new TextDecoder().decode(remote.find((x) => x.url.endsWith('/docs/deck/manifest.json')).init.body));
+      assert(again.objects.filter((o) => o.url_path).length === 12, 'manifest lost its images');
+      // A comment keeps them in the manifest.
+      remote.length = 0;
+      await call('/api/comments', { method: 'POST', cookie: alice, body: { slug: 'deck', version: 1, text: 'Page 3?', anchor: null } });
+      const cj = sent.splice(sent.findIndex((x) => x.kind === 'comments' && x.slug === 'deck'), 1)[0];
+      await worker.queue({ messages: [{ body: cj, ack() {}, retry: () => { throw new Error('unexpected retry'); } }] }, env);
+      const afterComment = JSON.parse(new TextDecoder().decode(remote.find((x) => x.url.endsWith('/docs/deck/manifest.json')).init.body));
+      assert(afterComment.objects.filter((o) => o.url_path).length === 12 && afterComment.assets, 'comment manifest lost the images');
+      // A doc with no stored images never opens a ledger.
+      const plain = env.COMMENTS.stateFor ? env.COMMENTS.stateFor('__tdoc-assets__:plan') : null;
+      assert(!plain || !plain.storage.sql || ![...plain.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'doc_asset_files'")].length, 'a ledger was made for a doc without images');
     });
 
     await t('Trash keeps the backup copy; the purge 30 days later sends the tombstone', async () => {

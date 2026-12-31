@@ -8,6 +8,17 @@ file and `.claude-plugin/plugin.json`.
 
 ### Added
 
+- **Downloads and team backups keep a PDF doc's page images.** Download
+  (`/d/<slug>/v/<n>/export`) now carries the doc's stored page images inside
+  the file as `data:` URIs, streamed in after the doc's own gate passed, so
+  the file keeps its pages after the reader's key expires. Up to 300 images
+  and 40 MB of them a download; past that (or with the image store
+  unreachable) the file links them by keyed URL as before and says so in a
+  note at its top and in the agent banner (`X-Tdoc-Export-Images: inline` or
+  `linked`). A team's Data backup now copies each doc's committed page images
+  to `docs/<slug>/assets/<sha256>.<ext>` (the doc manifest maps the HTML's
+  `/d/<slug>/assets/` to it), ten a queue message, never an upload no version
+  has saved, and not again once copied (a full sync sends them all).
 - **PDF page images stored beside the doc (PDF phase 2, step 3).** A doc made
   from a PDF no longer inlines its pages: each page is a JPEG stored with the
   doc in the existing R2 bucket (`PUT /api/doc/asset`, named in the HTML as
