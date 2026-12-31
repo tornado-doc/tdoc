@@ -8546,7 +8546,7 @@ async function writeTeamBackupManifest(env, config, team, writeCore = false) {
 // read is left out, so the next run tries it again.
 function teamBackupAssetRunKey(teamId, slug) { return `_team-backup/${teamId}/docs/${slug}/assets-run.json`; }
 async function teamBackupDocAssets(env, config, team, slug, after = '', reuse = true) {
-  const none = { objects: [], next: null };
+  const none = { objects: [], next: null, run: '' };
   if (!env.COMMENTS) return none;
   const stored = await docAssetFiles(env, slug);
   if (!stored.size) return none;
@@ -8587,13 +8587,14 @@ async function teamBackupDocAssets(env, config, team, slug, after = '', reuse = 
     sent.add(file);
     count += 1;
   }
-  if (after) { try { await env.DOCS.delete(runKey); } catch {} }
   return {
     objects: files.filter(({ file }) => sent.has(file) || have.has(pathOf(file))).map(({ file, bytes }) => ({
       path: pathOf(file), bytes: stored.get(file).size || bytes, sha256: file.split('.')[0],
       content_type: DOC_ASSET_EXT_TYPES[file.split('.').pop()], url_path: docAssetPath(slug, file),
     })),
     next: null,
+    // The caller deletes it once the manifest naming them is written.
+    run: after ? runKey : '',
   };
 }
 
@@ -8632,6 +8633,7 @@ async function teamBackupJob(env, job) {
       reason: job.reason || 'deleted',
     });
     await env.DOCS.delete(teamBackupDocStateKey(team.id, job.slug));
+    await env.DOCS.delete(teamBackupAssetRunKey(team.id, job.slug));
     await writeTeamBackupManifest(env, config, team);
   } else if (job.kind === 'comments' && isValidSlug(job.slug)) {
     const meta = await loadDocMeta(env, job.slug);
@@ -8703,6 +8705,9 @@ async function teamBackupJob(env, job) {
       const manifestJson = JSON.stringify(manifest, null, 2);
       await backupS3Put(config, team.id, `docs/${job.slug}/manifest.json`, manifestJson, 'application/json; charset=utf-8');
       await env.DOCS.put(teamBackupDocStateKey(team.id, job.slug), manifestJson);
+      // The run's progress goes only now: a manifest write that failed is
+      // retried with it still there.
+      if (assets.run) await env.DOCS.delete(assets.run);
     }
     if (job.full) {
       await env.BACKUP_QUEUE.send({ v: 1, kind: 'full', team: team.id, slugs: job.full.slugs, index: job.full.index + 1 });

@@ -287,6 +287,12 @@ async function seedDoc(env, slug, owner) {
       assert(again.every((f) => f === broken || f === lateFile), `re-sent images already copied: ${again.length}`);
       const final = JSON.parse(new TextDecoder().decode(remote.filter((x) => x.url.endsWith('/docs/deck2/manifest.json')).pop().init.body));
       assert(final.objects.filter((o) => o.url_path).length === 15, `final manifest lists ${final.objects.filter((o) => o.url_path).length}`);
+      // A tombstone takes a run's progress with the cached manifest.
+      const runKey = `_team-backup/${team.id}/docs/deck2/assets-run.json`;
+      await env.DOCS.put(runKey, JSON.stringify({ sent: [broken] }));
+      await consume({ v: 1, kind: 'deleted', team: team.id, slug: 'deck2', reason: 'deleted' });
+      assert(!env.DOCS.map.has(runKey), 'run progress kept after the tombstone');
+      assert(!env.DOCS.map.has(`_team-backup/${team.id}/docs/deck2/manifest.json`), 'cached manifest kept after the tombstone');
       sent.length = 0;
     });
 
