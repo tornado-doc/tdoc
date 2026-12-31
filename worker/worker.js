@@ -8531,6 +8531,73 @@ async function writeTeamBackupManifest(env, config, team, writeCore = false) {
   });
 }
 
+// A team doc's stored images (doc assets: the page images of a PDF doc) in
+// its backup: docs/<slug>/assets/<file>, the file the doc's HTML names as
+// /d/<slug>/assets/<file> (the manifest says so: `assets`, and each entry's
+// url_path). Only the doc's committed files (the ledger), never an upload no
+// version has saved. A file's name is its own SHA-256, so one already in the
+// last copy (the cached manifest) is not sent again, except by a full sync.
+// At most TEAM_BACKUP_OBJECT_PAGE files are sent a message, in name order;
+// { next } is the last name this message handled (the next one starts after
+// it, so a file committed meanwhile shifts nothing). What earlier messages
+// of the run sent is kept in R2 beside the cached manifest (a queue message
+// is too small for a doc's 1,000 names). The manifest lists exactly the
+// files in the last copy or sent by this run: one whose bytes could not be
+// read is left out, so the next run tries it again.
+function teamBackupAssetRunKey(teamId, slug) { return `_team-backup/${teamId}/docs/${slug}/assets-run.json`; }
+async function teamBackupDocAssets(env, config, team, slug, after = '', reuse = true) {
+  const none = { objects: [], next: null, run: '' };
+  if (!env.COMMENTS) return none;
+  const stored = await docAssetFiles(env, slug);
+  if (!stored.size) return none;
+  const out = await docAssetLedger(env, slug, { kind: 'committed' });
+  if (!out || !Array.isArray(out.files)) throw new Error('doc_assets_unavailable');
+  const files = out.files.filter((f) => stored.has(f.file)).sort((x, y) => (x.file < y.file ? -1 : x.file > y.file ? 1 : 0));
+  const pathOf = (file) => `docs/${slug}/assets/${file}`;
+  const have = new Set();
+  if (reuse) {
+    try {
+      const cached = await env.DOCS.get(teamBackupDocStateKey(team.id, slug));
+      const prior = cached ? JSON.parse(await cached.text()) : null;
+      for (const o of (prior && Array.isArray(prior.objects) ? prior.objects : [])) if (o && o.url_path && o.path) have.add(o.path);
+    } catch {}
+  }
+  const runKey = teamBackupAssetRunKey(team.id, slug);
+  const sent = new Set();
+  if (after) {
+    try {
+      const run = await env.DOCS.get(runKey);
+      const prior = run ? JSON.parse(await run.text()) : null;
+      for (const f of (prior && Array.isArray(prior.sent) ? prior.sent : [])) sent.add(f);
+    } catch {}
+  }
+  let count = 0;
+  let last = '';
+  for (const { file } of files) {
+    if (after && file <= after) continue;
+    if (have.has(pathOf(file))) { last = file; continue; }
+    if (count >= TEAM_BACKUP_OBJECT_PAGE) {
+      await env.DOCS.put(runKey, JSON.stringify({ sent: [...sent] }));
+      return { objects: [], next: last };
+    }
+    last = file;
+    const object = await env.DOCS.get(docAssetKey(slug, file));
+    if (!object) continue;
+    await backupS3Put(config, team.id, pathOf(file), new Uint8Array(await object.arrayBuffer()), DOC_ASSET_EXT_TYPES[file.split('.').pop()]);
+    sent.add(file);
+    count += 1;
+  }
+  return {
+    objects: files.filter(({ file }) => sent.has(file) || have.has(pathOf(file))).map(({ file, bytes }) => ({
+      path: pathOf(file), bytes: stored.get(file).size || bytes, sha256: file.split('.')[0],
+      content_type: DOC_ASSET_EXT_TYPES[file.split('.').pop()], url_path: docAssetPath(slug, file),
+    })),
+    next: null,
+    // The caller deletes it once the manifest naming them is written.
+    run: after ? runKey : '',
+  };
+}
+
 async function teamBackupJob(env, job) {
   if (!job || job.v !== 1 || !validTeamId(job.team)) return;
   const config = await loadTeamBackup(env, job.team, true);
@@ -8566,6 +8633,7 @@ async function teamBackupJob(env, job) {
       reason: job.reason || 'deleted',
     });
     await env.DOCS.delete(teamBackupDocStateKey(team.id, job.slug));
+    await env.DOCS.delete(teamBackupAssetRunKey(team.id, job.slug));
     await writeTeamBackupManifest(env, config, team);
   } else if (job.kind === 'comments' && isValidSlug(job.slug)) {
     const meta = await loadDocMeta(env, job.slug);
@@ -8599,32 +8667,47 @@ async function teamBackupJob(env, job) {
     const meta = await loadDocMeta(env, job.slug);
     if (meta && meta.workspace_id === team.id) {
       const objects = Array.isArray(job.objects) ? job.objects.slice() : [];
-      if (!job.cursor) {
+      // `asset_after` set: the doc's objects are copied, its images are next.
+      const assetAfter = typeof job.asset_after === 'string' && DOC_ASSET_FILE_RE.test(job.asset_after) ? job.asset_after : '';
+      const docsDone = !!assetAfter;
+      if (!job.cursor && !docsDone) {
         objects.push(...await Promise.all([
           writeJson(`docs/${job.slug}/meta.json`, backupMetaExport(meta)),
           writeJson(`docs/${job.slug}/comments.json`, withoutPersonAccountIds(await readComments(env, job.slug))),
         ]));
       }
-      const page = await env.DOCS.list({ prefix: `docs/${job.slug}/`, cursor: job.cursor, limit: TEAM_BACKUP_OBJECT_PAGE });
-      for (const item of page.objects || []) {
-        const object = await env.DOCS.get(item.key);
-        if (!object) continue;
-        const value = typeof object.arrayBuffer === 'function'
-          ? new Uint8Array(await object.arrayBuffer())
-          : await object.text();
-        objects.push(await backupS3Put(config, team.id, item.key, value, backupContentType(item.key, object)));
+      if (!docsDone) {
+        const page = await env.DOCS.list({ prefix: `docs/${job.slug}/`, cursor: job.cursor, limit: TEAM_BACKUP_OBJECT_PAGE });
+        for (const item of page.objects || []) {
+          const object = await env.DOCS.get(item.key);
+          if (!object) continue;
+          const value = typeof object.arrayBuffer === 'function'
+            ? new Uint8Array(await object.arrayBuffer())
+            : await object.text();
+          objects.push(await backupS3Put(config, team.id, item.key, value, backupContentType(item.key, object)));
+        }
+        if (page.truncated && page.cursor) {
+          await env.BACKUP_QUEUE.send({ ...job, cursor: page.cursor, objects });
+          return;
+        }
       }
-      if (page.truncated && page.cursor) {
-        await env.BACKUP_QUEUE.send({ ...job, cursor: page.cursor, objects });
+      // Then the doc's stored images (teamBackupDocAssets), a page a message.
+      const assets = await teamBackupDocAssets(env, config, team, job.slug, assetAfter, !job.full);
+      if (assets.next) {
+        await env.BACKUP_QUEUE.send({ ...job, cursor: null, objects, asset_after: assets.next });
         return;
       }
       const manifest = {
         format: 'tdoc-document-backup', version: 1, slug: job.slug,
-        exported_at: new Date().toISOString(), objects,
+        exported_at: new Date().toISOString(), objects: [...objects, ...assets.objects],
+        ...(assets.objects.length ? { assets: { url_prefix: `/d/${job.slug}/assets/`, path_prefix: `docs/${job.slug}/assets/` } } : {}),
       };
       const manifestJson = JSON.stringify(manifest, null, 2);
       await backupS3Put(config, team.id, `docs/${job.slug}/manifest.json`, manifestJson, 'application/json; charset=utf-8');
       await env.DOCS.put(teamBackupDocStateKey(team.id, job.slug), manifestJson);
+      // The run's progress goes only now: a manifest write that failed is
+      // retried with it still there.
+      if (assets.run) await env.DOCS.delete(assets.run);
     }
     if (job.full) {
       await env.BACKUP_QUEUE.send({ v: 1, kind: 'full', team: team.id, slugs: job.full.slugs, index: job.full.index + 1 });
@@ -29368,6 +29451,16 @@ function docAssetLedgerHandle(store, name, op) {
     }
     return { ok: true };
   }
+  // The doc's committed files ([{ file, bytes }], by name), or those of
+  // `files` that are: what a download inlines and a team backup copies.
+  // Read only; never a pending upload (someone else's, or not yet saved).
+  if (kind === 'committed') {
+    const only = Array.isArray(op.files) ? new Set(op.files.filter(fileOk)) : null;
+    const list = rows('SELECT file, bytes FROM doc_asset_files WHERE committed = 1 ORDER BY file')
+      .filter((r) => !only || only.has(r.file))
+      .map((r) => ({ file: String(r.file), bytes: Number(r.bytes) || 0 }));
+    return { ok: true, files: list };
+  }
   // GET: is the file the doc's, and (with a key) whose session is it.
   if (kind === 'serve') {
     sql.exec('DELETE FROM doc_asset_handles WHERE until < ?', now);
@@ -29574,12 +29667,135 @@ async function docAssetTokenClaims(env, token, now = Date.now()) {
   } catch { return null; }
 }
 // The doc's own asset paths in a body served to a reader who passed the gate
-// with session `sid` (or none): each gets the key.
-async function docAssetKeyed(env, slug, html, sid) {
+// with session `sid` (or none): each gets the key. Only a path that is the
+// doc's own (relative, or under `origin`; docAssetExportRe): one inside
+// another URL (https://mirror.example/d/<slug>/assets/..., //host/d/...)
+// is left as it is, so the reader's key never goes to another host.
+async function docAssetKeyed(env, slug, html, sid, origin) {
   if (!docAssetMentions(html, slug)) return html;
   const token = await docAssetToken(env, slug, sid);
   if (!token) return html;
-  return html.replace(docAssetRefRe(slug), (_m, file) => `${docAssetPath(slug, file)}?k=${token}`);
+  return html.replace(docAssetExportRe(slug, origin), (_m, file) => `${docAssetPath(slug, file)}?k=${token}`);
+}
+
+// ---- doc assets in a downloaded file (/export) ----
+// A key lasts hours, so a downloaded file that names the doc's images by
+// keyed URL loses them. The download therefore carries them inside itself as
+// data: URIs, within a cap: at most DOC_ASSET_EXPORT_MAX_REFS images (each
+// one an R2 read in this request, well inside a request's 1,000
+// subrequests) and DOC_ASSET_EXPORT_MAX_BYTES of them (a file about 4/3 of
+// that). Past the cap, or with the store unreachable, it names them by keyed
+// URL as before and says so at the top of the file. The images are read
+// only after the doc's own gate passed for this version, only committed
+// files of this doc (the ledger), and streamed into the response one after
+// another, so a large download never sits whole in the Worker's memory.
+const DOC_ASSET_EXPORT_MAX_REFS = 300;
+const DOC_ASSET_EXPORT_MAX_BYTES = 40 * 1024 * 1024;
+const DOC_ASSET_EXPORT_PARALLEL = 6;
+// The doc's own asset paths, relative or under this origin (a file once
+// downloaded and published again names them absolutely), with any query or
+// fragment after them (the data: URI replaces it too). Never one inside
+// another URL: https://mirror.example/d/<slug>/assets/... or a
+// protocol-relative //host/d/... stays as it is.
+function docAssetExportRe(slug, origin) {
+  const o = origin ? `(?:${String(origin).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?` : '';
+  return new RegExp(`(?<![A-Za-z0-9._~%:/@+-])${o}/d/${slug}/assets/([0-9a-f]{64}\\.(?:jpg|png|webp))(?![A-Za-z0-9_-])(?:[?#][^"'\\s<>()\\\\,]*)?`, 'g');
+}
+// What a download does with the doc's images: { html (no keys), refs,
+// inline, files: Map file -> bytes, bytes, reason }.
+async function docAssetExportPlan(env, slug, html, origin) {
+  const clean = stripDocAssetKeys(html);
+  const counts = new Map();
+  if (docAssetMentions(clean, slug)) {
+    for (const m of clean.matchAll(docAssetExportRe(slug, origin))) counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+  }
+  let refs = 0;
+  for (const n of counts.values()) refs += n;
+  const plan = { html: clean, refs, inline: false, files: new Map(), bytes: 0, reason: '' };
+  if (!refs) return plan;
+  if (refs > DOC_ASSET_EXPORT_MAX_REFS) return { ...plan, reason: 'too_many' };
+  const out = docAssetsAvailable(env) ? await docAssetLedger(env, slug, { kind: 'committed', files: [...counts.keys()] }) : null;
+  if (!out || !Array.isArray(out.files)) return { ...plan, reason: 'unavailable' };
+  const files = new Map(out.files.map((f) => [f.file, Number(f.bytes) || 0]));
+  let bytes = 0;
+  for (const [file, n] of counts) if (files.has(file)) bytes += files.get(file) * n;
+  if (bytes > DOC_ASSET_EXPORT_MAX_BYTES) return { ...plan, bytes, reason: 'too_large' };
+  return { ...plan, inline: true, files, bytes };
+}
+// A visible note at the top of a downloaded file whose images are not in it.
+function docAssetExportNotice(plan) {
+  const mb = (n) => `${Math.max(1, Math.round(n / 1024 / 1024))} MB`;
+  const why = plan.reason === 'too_many'
+    ? `it shows ${plan.refs} images, more than the ${DOC_ASSET_EXPORT_MAX_REFS} a download carries`
+    : plan.reason === 'too_large'
+      ? `its images come to ${mb(plan.bytes)}, more than the ${mb(DOC_ASSET_EXPORT_MAX_BYTES)} a download carries`
+      : 'the image store could not be reached just now';
+  return `This copy links to its page images on tdoc instead of carrying them (${why}). The links work for a few hours, and only while you can read the doc. To keep the pages, download again later or print the doc to PDF.`;
+}
+// After the real <body> open tag: not one inside a comment, a script, a
+// style, a title or a textarea (a doc without one gets the note first).
+function withDocAssetExportNotice(html, notice) {
+  const note = `<div role="note" data-tdoc-export-notice style="margin:0 0 16px;padding:10px 14px;border:1px solid #d9a400;border-radius:6px;background:#fff8e1;color:#4a3b00;font:14px/1.45 system-ui,sans-serif">${escapeHtml(notice)}</div>`;
+  const scan = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<body\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  for (const m of html.matchAll(scan)) {
+    if (!/^<body/i.test(m[0])) continue;
+    const at = m.index + m[0].length;
+    return html.slice(0, at) + note + html.slice(at);
+  }
+  return note + html;
+}
+// The download's bytes: `head`, then `body` with each of the doc's image
+// paths replaced by its data: URI, read from R2 a few ahead of where the
+// stream is. An image that cannot be read is named by `fallback(file)`.
+function docAssetInlineStream(env, slug, head, body, origin, files, fallback) {
+  const parts = [];
+  let last = 0;
+  for (const m of body.matchAll(docAssetExportRe(slug, origin))) {
+    parts.push(body.slice(last, m.index), { file: m[1] });
+    last = m.index + m[0].length;
+  }
+  parts.push(body.slice(last));
+  const assets = parts.map((p, i) => (typeof p === 'string' ? -1 : i)).filter((i) => i >= 0);
+  // An image shown more than once is read once: its read is kept until its
+  // last place in the file.
+  const left = new Map();
+  for (const i of assets) left.set(parts[i].file, (left.get(parts[i].file) || 0) + 1);
+  const loads = new Map();
+  const load = (file) => {
+    if (!loads.has(file)) {
+      loads.set(file, files.has(file)
+        ? Promise.resolve(env.DOCS.get(docAssetKey(slug, file))).then((o) => (o ? o.arrayBuffer() : null)).catch(() => null)
+        : Promise.resolve(null));
+    }
+    return loads.get(file);
+  };
+  const enc = new TextEncoder();
+  let next = 0, seen = 0;
+  return new ReadableStream({
+    start(controller) { controller.enqueue(enc.encode(head)); },
+    // Each pull enqueues something or closes (an empty text part between
+    // two images, or at the end, is passed over in the same pull).
+    async pull(controller) {
+      while (next < parts.length) {
+        const part = parts[next++];
+        if (typeof part === 'string') {
+          if (!part) continue;
+          controller.enqueue(enc.encode(part));
+          return;
+        }
+        for (const i of assets.slice(seen, seen + DOC_ASSET_EXPORT_PARALLEL)) load(parts[i].file);
+        const buf = await load(part.file);
+        seen += 1;
+        const n = left.get(part.file) - 1;
+        left.set(part.file, n);
+        if (!n) loads.delete(part.file);
+        const type = DOC_ASSET_EXT_TYPES[part.file.split('.').pop()];
+        controller.enqueue(enc.encode(buf ? `data:${type};base64,${mcpBase64(new Uint8Array(buf))}` : await fallback(part.file)));
+        return;
+      }
+      controller.close();
+    },
+  });
 }
 
 // GET/HEAD /d/<slug>/assets/<file>: the doc's gate, by cookie / token, or
@@ -32207,7 +32423,7 @@ const tdocHandlers = {
         const assetSid = gate.session && !gate.session.feedback && !gate.bearerSession && !gate.ownerToken ? (parseCookie(req) || '') : '';
         const hit = cacheKey ? await frameCacheGet(cacheKey) : null;
         if (hit && hit.assets) {
-          body = await docAssetKeyed(env, slug, await new Response(hit.body).text(), assetSid) + frameSuffix(tag, hit.tail);
+          body = await docAssetKeyed(env, slug, await new Response(hit.body).text(), assetSid, url.origin) + frameSuffix(tag, hit.tail);
         } else if (hit) {
           body = streamWithSuffix(hit.body, frameSuffix(tag, hit.tail));
         } else {
@@ -32219,7 +32435,7 @@ const tdocHandlers = {
             const store = frameCachePut(cacheKey, baked, assets);
             if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(store); else await store;
           }
-          const { head, tail } = splitFrameBody(assets ? await docAssetKeyed(env, slug, baked, assetSid) : baked);
+          const { head, tail } = splitFrameBody(assets ? await docAssetKeyed(env, slug, baked, assetSid, url.origin) : baked);
           body = head + frameSuffix(tag, tail);
         }
       }
@@ -32421,12 +32637,21 @@ const tdocHandlers = {
       const obj = await env.DOCS.get(`docs/${slug}/v${vStr}/index.html`);
       if (!obj) return text(`Not found: ${slug} v${vStr}`, { status: 404 });
       let html = await obj.text();
-      // A downloaded file shows the doc's stored images from tdoc.dev, by
-      // full URL with the reader's key (good for hours, and only while they
-      // can still read the doc).
-      if (docAssetMentions(html, slug)) {
-        const sid = gate.session && !gate.session.feedback && !gate.bearerSession && !gate.ownerToken ? (parseCookie(req) || '') : '';
-        html = (await docAssetKeyed(env, slug, html, sid)).split(`"/d/${slug}/assets/`).join(`"${url.origin}/d/${slug}/assets/`);
+      // The doc's stored images go inside the file as data: URIs (streamed
+      // in at the end, docAssetInlineStream). Past the cap, or with the
+      // store unreachable, the file names them from tdoc.dev by full URL
+      // with the reader's key (good for hours, and only while they can still
+      // read the doc), and says so at its top.
+      const assetSid = gate.session && !gate.session.feedback && !gate.bearerSession && !gate.ownerToken ? (parseCookie(req) || '') : '';
+      const assetPlan = await docAssetExportPlan(env, slug, html, url.origin);
+      html = assetPlan.html;
+      let assetNotice = '';
+      if (assetPlan.refs && !assetPlan.inline) {
+        // Only the doc's own paths (relative or this origin), by full URL:
+        // never a key on another host's URL.
+        const token = await docAssetToken(env, slug, assetSid).catch(() => '');
+        html = html.replace(docAssetExportRe(slug, url.origin), (_m, file) => `${url.origin}${docAssetPath(slug, file)}${token ? `?k=${token}` : ''}`);
+        assetNotice = docAssetExportNotice(assetPlan);
       }
 
       const rawList = await readComments(env, slug);
@@ -32480,6 +32705,7 @@ const tdocHandlers = {
           }
         }
       }
+      if (assetNotice) banner += `\n  ## Page images\n  ${forHtmlComment(assetNotice)}\n`;
       banner += `\n  ===== end tdoc fork export =====\n-->\n`;
 
       // 2. Embed structured JSON for programmatic parsing.
@@ -32542,9 +32768,9 @@ const tdocHandlers = {
       // + JSON block, which both kinds still carry). Bake the reading-column
       // CSS so the page/file looks like the published doc.
       const nonce = rand(16);
-      const bodyHtml = injectReaderCss(html, readerCssSource());
+      let bodyHtml = injectReaderCss(html, readerCssSource());
+      if (assetNotice) bodyHtml = withDocAssetExportNotice(bodyHtml, assetNotice);
 
-      const finalHtml = banner + jsonBlock + bodyHtml;
       const dl = url.searchParams.get('download');
       // /export defaults to attachment; /fork defaults to inline. Either can be
       // overridden with ?download=1 / ?download=0.
@@ -32552,7 +32778,17 @@ const tdocHandlers = {
       const forceDownload = dl === '1' || (defaultAttach && dl !== '0');
       const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': cspHeader(nonce) };
       if (forceDownload) headers['Content-Disposition'] = `attachment; filename="${slug}-v${vStr}.html"`;
-      return new Response(finalHtml, { status: 200, headers });
+      if (assetPlan.refs) headers['X-Tdoc-Export-Images'] = assetPlan.inline ? 'inline' : 'linked';
+      if (assetPlan.inline) {
+        // An image that cannot be read just now is named by keyed URL.
+        let token = null;
+        const fallback = async (file) => {
+          if (token === null) token = await docAssetToken(env, slug, assetSid).catch(() => '');
+          return `${url.origin}${docAssetPath(slug, file)}${token ? `?k=${token}` : ''}`;
+        };
+        return new Response(docAssetInlineStream(env, slug, banner + jsonBlock, bodyHtml, url.origin, assetPlan.files, fallback), { status: 200, headers });
+      }
+      return new Response(banner + jsonBlock + bodyHtml, { status: 200, headers });
     }
 
     // ---- account duplicate (published reader) ----

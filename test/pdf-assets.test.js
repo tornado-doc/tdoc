@@ -11,6 +11,10 @@
 //     the doc is shared by link;
 //   - versions: v1 keeps its images after a v2 without them; a duplicate gets
 //     its own copies; purging the doc deletes them;
+//   - downloads (/export): the file carries the doc's images as data: URIs
+//     (only after the doc's gate; no key or tdoc URL left in it); one that
+//     cannot be read is linked by keyed URL; past 300 images or 40 MB the
+//     file links them all and says so at its top (and in the agent banner);
 //   - commits: an HTML naming an image never uploaded is refused; a key in
 //     a saved path is stripped; the browser save takes a cookie upload;
 //   - limits: type, bytes, size per file, files per doc; pending uploads no
@@ -30,7 +34,8 @@
 //     slug a day, swept after the uploads); it takes the subrequests the
 //     cron run has left after the Trash purge (measured here); one account holds pending
 //     uploads on at most 10 slugs no doc has; a commit re-checks the limits;
-//   - keys: one copied into another doc is stripped on save, wherever it is
+//   - keys: the frame keys only the doc's own paths (relative or this
+//     origin), never one inside another host's URL; one copied into another doc is stripped on save, wherever it is
 //     in the query, or written with character references (&#63;k=,
 //     &quest;k=, &#46;jpg); a key names a
 //     session handle the ledger knows, not the session; a key's verdict is
@@ -209,15 +214,147 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
   });
 
   console.log('PDF page images: versions, copies, Trash');
-  await t('v1 keeps its images after a v2 that shows none; the export names them by full URL with a key', async () => {
+  await t('v1 keeps its images after a v2 that shows none', async () => {
     assert.equal((await upload(julie, 'q3-report', 3, doc('<p>text only</p>'))).status, 200);
     const f = await frame('q3-report', 1, julie.cookie);
     const paths = keyedPaths(f.text);
     assert.equal(paths.length, 2);
     assert.equal((await getAsset(paths[1])).status, 200);
+  });
+
+  console.log('PDF page images: downloads (/export) carry them');
+  const dataUri = (n) => `data:image/jpeg;base64,${jpeg(n).toString('base64')}`;
+  await t('the download carries the pages as data: URIs, no key and no tdoc URL in it', async () => {
     const exp = await call('/d/q3-report/v/1/export', { cookie: julie.cookie });
+    assert.equal(exp.status, 200, exp.text);
+    assert.equal(exp.headers.get('x-tdoc-export-images'), 'inline');
+    assert.match(exp.headers.get('content-disposition') || '', /attachment/);
+    assert.ok(exp.text.includes(`src="${dataUri(1)}"`), 'page 1 inline');
+    assert.ok(exp.text.includes(`src="${dataUri(2)}"`), 'page 2 inline');
+    assert.ok(!exp.text.includes('?k=') && !exp.text.includes('/d/q3-report/assets/'), 'no keyed or tdoc path left');
+    assert.ok(!exp.text.includes('data-tdoc-export-notice'), 'no notice when the pages are in the file');
+    // The comment banner and JSON block come first, untouched.
+    assert.ok(exp.text.startsWith('<!--\n  ===== tdoc fork export ====='));
+  });
+
+  await t('a reader who may not read the doc gets no download and no image bytes', async () => {
+    for (const o of [{}, { cookie: eve.cookie }, { token: eve.token }]) {
+      const exp = await call('/d/q3-report/v/1/export', o);
+      assert.ok([401, 403, 404].includes(exp.status), `status ${exp.status}`);
+      assert.ok(!exp.text.includes('base64,') && !exp.text.includes(jpeg(1).toString('base64')), 'image bytes leaked');
+    }
+  });
+
+  await t('an image that cannot be read mid-download is named by keyed URL instead', async () => {
+    const key = `doc-assets/q3-report/${fileOf(p2)}`;
+    const saved = env.DOCS.map.get(key);
+    env.DOCS.map.delete(key);
+    try {
+      const exp = await call('/d/q3-report/v/1/export', { cookie: julie.cookie });
+      assert.equal(exp.status, 200);
+      assert.ok(exp.text.includes(`src="${dataUri(1)}"`), 'page 1 still inline');
+      assert.match(exp.text, new RegExp(`src="https://tdoc\\.dev${p2}\\?k=[A-Za-z0-9_-]+"`));
+    } finally { env.DOCS.map.set(key, saved); }
+  });
+
+  await t('past the cap the download links the pages by keyed URL and says so at its top', async () => {
+    // 301 references (the cap is 300 images a download): one page, many times.
+    const many = Array.from({ length: 301 }, (_, i) => page(i + 1, p1));
+    assert.equal((await upload(julie, 'q3-report', 4, doc(...many))).status, 200);
+    const exp = await call('/d/q3-report/v/4/export', { cookie: julie.cookie });
     assert.equal(exp.status, 200);
+    assert.equal(exp.headers.get('x-tdoc-export-images'), 'linked');
+    assert.ok(!exp.text.includes('base64,'), 'nothing inlined');
     assert.match(exp.text, /src="https:\/\/tdoc\.dev\/d\/q3-report\/assets\/[0-9a-f]{64}\.jpg\?k=/);
+    const note = exp.text.match(/<div role="note" data-tdoc-export-notice[^>]*>([^<]*)<\/div>/);
+    assert.ok(note && /links to its page images/.test(note[1]) && /301 images/.test(note[1]), 'visible notice');
+    assert.ok(exp.text.indexOf('data-tdoc-export-notice') > exp.text.search(/<body\b/i), 'notice inside the body');
+    assert.match(exp.text.slice(0, 4000), /## Page images/, 'notice in the agent banner too');
+  });
+
+  await t('past the byte cap (40 MB of images) the download links them too, and says how much', async () => {
+    const big = Buffer.alloc(3.9 * 1024 * 1024, 7);
+    big.set([0xff, 0xd8, 0xff, 0xe0], 0);
+    const r = await put('q3-report', big, { token: julie.token });
+    assert.equal(r.status, 200, r.text);
+    // One 3.9 MB page shown 11 times is 43 MB a download would carry.
+    assert.equal((await upload(julie, 'q3-report', 5, doc(...Array.from({ length: 11 }, (_, i) => page(i + 1, r.body.url))))).status, 200);
+    const exp = await call('/d/q3-report/v/5/export', { cookie: julie.cookie });
+    assert.equal(exp.status, 200);
+    assert.equal(exp.headers.get('x-tdoc-export-images'), 'linked');
+    assert.ok(!exp.text.includes('base64,'), 'nothing inlined');
+    assert.match(exp.text, /data-tdoc-export-notice[^>]*>[^<]*43 MB, more than the 40 MB/);
+  });
+
+  await t("another doc's image path stays a plain link: not under its own slug, not under this one; nothing of it leaks", async () => {
+    // Bob's private doc with its own committed page.
+    const b = await put('bob-deck', jpeg('bob-page'), { token: bob.token });
+    assert.equal(b.status, 200, b.text);
+    assert.equal((await upload(bob, 'bob-deck', 1, doc(page(1, b.body.url)), { meta: { title: 'Bob', access: { visibility: 'private', allowed_users: [] } } })).status, 200);
+    const hb = fileOf(b.body.url);
+    // Julie's version names it under Bob's slug (allowed: not hers to store)...
+    assert.equal((await upload(julie, 'q3-report', 6, doc(page(1, b.body.url), page(2, p1)))).status, 200);
+    // ...and, written straight into the store, under her own slug too, and
+    // inside another host's URL.
+    const key = 'docs/q3-report/v6/index.html';
+    env.DOCS.map.set(key, env.DOCS.map.get(key).replace('</main>', `<img src="/d/q3-report/assets/${hb}"><img src="https://mirror.example${p1}"><img src="//tdoc.dev${p1}"></main>`));
+    const exp = await call('/d/q3-report/v/6/export', { cookie: julie.cookie });
+    assert.equal(exp.status, 200);
+    assert.ok(!exp.text.includes(jpeg('bob-page').toString('base64')), "Bob's image bytes leaked");
+    assert.ok(exp.text.includes(`src="${b.body.url}"`), "Bob's path left as it was, no key");
+    assert.ok(exp.text.includes(`src="${dataUri(1)}"`), 'her own page inline');
+    // Not committed for her doc: never read, named by her doc's URL (which 404s).
+    assert.match(exp.text, new RegExp(`src="https://tdoc\\.dev/d/q3-report/assets/${hb}(\\?k=[A-Za-z0-9_-]+)?"`));
+    assert.ok(exp.text.includes(`src="https://mirror.example${p1}"`) && exp.text.includes(`src="//tdoc.dev${p1}"`), 'foreign and protocol-relative URLs untouched');
+  });
+
+  await t('a page shown twice, back to back and at the very end of the file, is read once and the download completes', async () => {
+    const key = 'docs/q3-report/v6/index.html';
+    const before = env.DOCS.map.get(key);
+    // No </body>, no </html>: the file ends on the path itself.
+    env.DOCS.map.set(key, `<!doctype html><html><body><p>x</p><img src="${p1}"><img src="${p1}"><img src=${p2}`);
+    const realGet = env.DOCS.get.bind(env.DOCS);
+    let reads = 0;
+    env.DOCS.get = async (k, o) => { if (k === `doc-assets/q3-report/${fileOf(p1)}`) reads++; return realGet(k, o); };
+    try {
+      const exp = await Promise.race([
+        call('/d/q3-report/v/6/export', { cookie: julie.cookie }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('download stalled')), 5000)),
+      ]);
+      assert.equal(exp.status, 200);
+      assert.equal(exp.text.split(dataUri(1)).length - 1, 2, 'page 1 twice');
+      assert.ok(exp.text.endsWith(`<img src=${dataUri(2)}`), 'ends on page 2 inline');
+      assert.equal(reads, 1, 'page 1 read once');
+    } finally { env.DOCS.get = realGet; env.DOCS.map.set(key, before); }
+  });
+
+  await t("the note goes after the real <body>, not one in a comment or a script", async () => {
+    const key = 'docs/q3-report/v4/index.html';
+    const before = env.DOCS.map.get(key);
+    env.DOCS.map.set(key, before.replace('<head>', '<head><!-- <body class="fake"> --><script>var s = "<body>";</script>'));
+    try {
+      const exp = await call('/d/q3-report/v/4/export', { cookie: julie.cookie });
+      assert.ok(exp.text.includes('<body><div role="note" data-tdoc-export-notice'), 'note right after the real body tag');
+      assert.ok(exp.text.includes('<!-- <body class="fake"> --><script>var s = "<body>";</script>'), 'comment and script untouched');
+      assert.equal(exp.text.split('data-tdoc-export-notice').length - 1, 1, 'one note');
+    } finally { env.DOCS.map.set(key, before); }
+  });
+
+  await t("the frame keys only the doc's own image paths: never one inside another host's URL", async () => {
+    assert.equal((await upload(julie, 'q3-report', 7, doc(page(1, p1)))).status, 200);
+    const key = 'docs/q3-report/v7/index.html';
+    env.DOCS.map.set(key, env.DOCS.map.get(key).replace('</main>', `<img src="https://mirror.example${p1}"><img src="//tdoc.dev${p2}"><img src="https://tdoc.dev${p2}"><a href="https://evil.example/x${p1}">x</a></main>`));
+    const f = await frame('q3-report', 7, julie.cookie);
+    assert.equal(f.status, 200, f.text);
+    assert.match(f.text, new RegExp(`src="${p1}\\?k=[A-Za-z0-9_-]+"`), 'own relative path keyed');
+    assert.match(f.text, new RegExp(`src="${p2}\\?k=[A-Za-z0-9_-]+"`), 'own-origin absolute path keyed');
+    assert.ok(f.text.includes(`src="https://mirror.example${p1}"`), 'foreign URL untouched');
+    assert.ok(f.text.includes(`src="//tdoc.dev${p2}"`), 'protocol-relative URL untouched');
+    assert.ok(f.text.includes(`href="https://evil.example/x${p1}"`), 'path inside a foreign path untouched');
+    assert.ok(!/(mirror|evil)\.example[^"]*\?k=/.test(f.text) && !/"\/\/tdoc\.dev[^"]*\?k=/.test(f.text), 'no key on another host');
+    // And the key it gives works.
+    const keyed = f.text.match(new RegExp(`${p1}\\?k=[A-Za-z0-9_-]+`))[0];
+    assert.equal((await getAsset(keyed)).status, 200);
   });
 
   await t('a duplicate gets its own copies of the images its version shows', async () => {
