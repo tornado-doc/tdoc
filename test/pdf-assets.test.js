@@ -34,7 +34,8 @@
 //     slug a day, swept after the uploads); it takes the subrequests the
 //     cron run has left after the Trash purge (measured here); one account holds pending
 //     uploads on at most 10 slugs no doc has; a commit re-checks the limits;
-//   - keys: one copied into another doc is stripped on save, wherever it is
+//   - keys: the frame keys only the doc's own paths (relative or this
+//     origin), never one inside another host's URL; one copied into another doc is stripped on save, wherever it is
 //     in the query, or written with character references (&#63;k=,
 //     &quest;k=, &#46;jpg); a key names a
 //     session handle the ledger knows, not the session; a key's verdict is
@@ -337,6 +338,23 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
       assert.ok(exp.text.includes('<!-- <body class="fake"> --><script>var s = "<body>";</script>'), 'comment and script untouched');
       assert.equal(exp.text.split('data-tdoc-export-notice').length - 1, 1, 'one note');
     } finally { env.DOCS.map.set(key, before); }
+  });
+
+  await t("the frame keys only the doc's own image paths: never one inside another host's URL", async () => {
+    assert.equal((await upload(julie, 'q3-report', 7, doc(page(1, p1)))).status, 200);
+    const key = 'docs/q3-report/v7/index.html';
+    env.DOCS.map.set(key, env.DOCS.map.get(key).replace('</main>', `<img src="https://mirror.example${p1}"><img src="//tdoc.dev${p2}"><img src="https://tdoc.dev${p2}"><a href="https://evil.example/x${p1}">x</a></main>`));
+    const f = await frame('q3-report', 7, julie.cookie);
+    assert.equal(f.status, 200, f.text);
+    assert.match(f.text, new RegExp(`src="${p1}\\?k=[A-Za-z0-9_-]+"`), 'own relative path keyed');
+    assert.match(f.text, new RegExp(`src="${p2}\\?k=[A-Za-z0-9_-]+"`), 'own-origin absolute path keyed');
+    assert.ok(f.text.includes(`src="https://mirror.example${p1}"`), 'foreign URL untouched');
+    assert.ok(f.text.includes(`src="//tdoc.dev${p2}"`), 'protocol-relative URL untouched');
+    assert.ok(f.text.includes(`href="https://evil.example/x${p1}"`), 'path inside a foreign path untouched');
+    assert.ok(!/(mirror|evil)\.example[^"]*\?k=/.test(f.text) && !/"\/\/tdoc\.dev[^"]*\?k=/.test(f.text), 'no key on another host');
+    // And the key it gives works.
+    const keyed = f.text.match(new RegExp(`${p1}\\?k=[A-Za-z0-9_-]+`))[0];
+    assert.equal((await getAsset(keyed)).status, 200);
   });
 
   await t('a duplicate gets its own copies of the images its version shows', async () => {

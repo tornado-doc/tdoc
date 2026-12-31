@@ -29662,12 +29662,15 @@ async function docAssetTokenClaims(env, token, now = Date.now()) {
   } catch { return null; }
 }
 // The doc's own asset paths in a body served to a reader who passed the gate
-// with session `sid` (or none): each gets the key.
-async function docAssetKeyed(env, slug, html, sid) {
+// with session `sid` (or none): each gets the key. Only a path that is the
+// doc's own (relative, or under `origin`; docAssetExportRe): one inside
+// another URL (https://mirror.example/d/<slug>/assets/..., //host/d/...)
+// is left as it is, so the reader's key never goes to another host.
+async function docAssetKeyed(env, slug, html, sid, origin) {
   if (!docAssetMentions(html, slug)) return html;
   const token = await docAssetToken(env, slug, sid);
   if (!token) return html;
-  return html.replace(docAssetRefRe(slug), (_m, file) => `${docAssetPath(slug, file)}?k=${token}`);
+  return html.replace(docAssetExportRe(slug, origin), (_m, file) => `${docAssetPath(slug, file)}?k=${token}`);
 }
 
 // ---- doc assets in a downloaded file (/export) ----
@@ -32415,7 +32418,7 @@ const tdocHandlers = {
         const assetSid = gate.session && !gate.session.feedback && !gate.bearerSession && !gate.ownerToken ? (parseCookie(req) || '') : '';
         const hit = cacheKey ? await frameCacheGet(cacheKey) : null;
         if (hit && hit.assets) {
-          body = await docAssetKeyed(env, slug, await new Response(hit.body).text(), assetSid) + frameSuffix(tag, hit.tail);
+          body = await docAssetKeyed(env, slug, await new Response(hit.body).text(), assetSid, url.origin) + frameSuffix(tag, hit.tail);
         } else if (hit) {
           body = streamWithSuffix(hit.body, frameSuffix(tag, hit.tail));
         } else {
@@ -32427,7 +32430,7 @@ const tdocHandlers = {
             const store = frameCachePut(cacheKey, baked, assets);
             if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(store); else await store;
           }
-          const { head, tail } = splitFrameBody(assets ? await docAssetKeyed(env, slug, baked, assetSid) : baked);
+          const { head, tail } = splitFrameBody(assets ? await docAssetKeyed(env, slug, baked, assetSid, url.origin) : baked);
           body = head + frameSuffix(tag, tail);
         }
       }
