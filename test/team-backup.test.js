@@ -195,6 +195,7 @@ async function seedDoc(env, slug, owner) {
       remote.length = 0;
       const messages = await run();
       assert(messages === 2, `12 images take two messages (10 a message), took ${messages}`);
+      assert(!env.COMMENTS.states.has('__tdoc-assets__:plan'), 'a ledger was made for a doc without images');
       const assetPuts = remote.filter((x) => /\/docs\/deck\/assets\//.test(x.url));
       assert(assetPuts.length === 12, `copied ${assetPuts.length} images`);
       for (const file of committed) assert(assetPuts.some((x) => x.url.endsWith(`/docs/deck/assets/${file}`)), `missing ${file}`);
@@ -221,9 +222,72 @@ async function seedDoc(env, slug, owner) {
       await worker.queue({ messages: [{ body: cj, ack() {}, retry: () => { throw new Error('unexpected retry'); } }] }, env);
       const afterComment = JSON.parse(new TextDecoder().decode(remote.find((x) => x.url.endsWith('/docs/deck/manifest.json')).init.body));
       assert(afterComment.objects.filter((o) => o.url_path).length === 12 && afterComment.assets, 'comment manifest lost the images');
-      // A doc with no stored images never opens a ledger.
-      const plain = env.COMMENTS.stateFor ? env.COMMENTS.stateFor('__tdoc-assets__:plan') : null;
-      assert(!plain || !plain.storage.sql || ![...plain.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'doc_asset_files'")].length, 'a ledger was made for a doc without images');
+      // A doc with no stored images (plan, backed up above) never opens a ledger.
+      assert(!env.COMMENTS.states.has('__tdoc-assets__:plan'), 'a ledger was made for a doc without images');
+      // A full sync sends every image again (a resync repairs the copy).
+      remote.length = 0;
+      sent.length = 0;
+      sent.push({ v: 1, kind: 'doc', team: team.id, slug: 'deck', full: { slugs: ['deck'], index: 0 } });
+      assert(await run() === 2, 'full sync pages its images too');
+      assert(remote.filter((x) => /\/docs\/deck\/assets\//.test(x.url)).length === 12, 'full sync did not re-send the images');
+      sent.length = 0;
+    });
+
+    await t('an image whose bytes cannot be read is left out of the manifest and sent by the next run; paging is by name', async () => {
+      const nodeCrypto = require('crypto');
+      const jpeg = (seed) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), nodeCrypto.createHash('sha256').update(String(seed)).digest(), Buffer.from([0xff, 0xd9])]);
+      const fileOf = (bytes) => `${nodeCrypto.createHash('sha256').update(bytes).digest('hex')}.jpg`;
+      const ledger = (op) => env.COMMENTS.get('__tdoc-assets__:deck2').fetch('https://do/doc-assets', { method: 'POST', body: JSON.stringify({ slug: '__tdoc-assets__:deck2', op }) }).then((r) => r.json());
+      await seedDoc(env, 'deck2', 'alice');
+      const files = [];
+      for (let i = 0; i < 14; i++) {
+        const bytes = jpeg(`deck2-${i}`);
+        files.push(fileOf(bytes));
+        await env.DOCS.put(`doc-assets/deck2/${files[i]}`, new Uint8Array(bytes));
+      }
+      files.sort();
+      await ledger({ kind: 'reserve', by: 'acct-alice', items: files.map((file) => ({ file, bytes: 38 })), max_files: 1000, max_bytes: 1e9 });
+      await ledger({ kind: 'commit', files });
+      const broken = files[3];
+      const realGet = env.DOCS.get.bind(env.DOCS);
+      env.DOCS.get = async (k, o) => (k === `doc-assets/deck2/${broken}` ? null : realGet(k, o));
+      const consume = async (body) => {
+        let acked = false;
+        await worker.queue({ messages: [{ body, ack: () => { acked = true; }, retry: () => { throw new Error('unexpected retry'); } }] }, env);
+        assert(acked, `job not acknowledged: ${JSON.stringify(body)}`);
+      };
+      remote.length = 0;
+      sent.length = 0;
+      await call('/api/team/move', { method: 'POST', cookie: alice, body: { slugs: ['deck2'], team: team.id } });
+      let job = sent.splice(sent.findIndex((x) => x.kind === 'doc' && x.slug === 'deck2'), 1)[0];
+      await consume(job);
+      job = sent.splice(sent.findIndex((x) => x.kind === 'doc' && x.slug === 'deck2'), 1)[0];
+      assert(job && job.asset_after && /^[0-9a-f]{64}\.jpg$/.test(job.asset_after), `resume by name: ${JSON.stringify(job && job.asset_after)}`);
+      // A file committed meanwhile, named before the resume point, shifts nothing.
+      const late = jpeg('late');
+      const lateFile = fileOf(late);
+      await env.DOCS.put(`doc-assets/deck2/${lateFile}`, new Uint8Array(late));
+      await ledger({ kind: 'reserve', by: 'acct-alice', items: [{ file: lateFile, bytes: 38 }], max_files: 1000, max_bytes: 1e9 });
+      await ledger({ kind: 'commit', files: [lateFile] });
+      await consume(job);
+      const puts = remote.filter((x) => /\/docs\/deck2\/assets\//.test(x.url)).map((x) => x.url.split('/').pop());
+      assert(puts.length === 13 + (lateFile > job.asset_after ? 1 : 0) && new Set(puts).size === puts.length, `sent ${puts.length}, no file twice`);
+      assert(!puts.includes(broken), 'the unreadable one was not sent');
+      const manifest = JSON.parse(new TextDecoder().decode(remote.filter((x) => x.url.endsWith('/docs/deck2/manifest.json')).pop().init.body));
+      const listed = manifest.objects.filter((o) => o.url_path).map((o) => o.url_path.split('/').pop()).sort();
+      assert(JSON.stringify(listed) === JSON.stringify([...puts].sort()), `manifest lists exactly what was sent: ${listed.length} vs ${puts.length}`);
+      assert(!env.DOCS.map.has(`_team-backup/${team.id}/docs/deck2/assets-run.json`), 'run progress left behind');
+      // Readable again: the next run sends it (and anything it had not reached).
+      env.DOCS.get = realGet;
+      remote.length = 0;
+      sent.length = 0;
+      await consume({ v: 1, kind: 'doc', team: team.id, slug: 'deck2' });
+      const again = remote.filter((x) => /\/docs\/deck2\/assets\//.test(x.url)).map((x) => x.url.split('/').pop());
+      assert(again.includes(broken), 'the unreadable image was not retried');
+      assert(again.every((f) => f === broken || f === lateFile), `re-sent images already copied: ${again.length}`);
+      const final = JSON.parse(new TextDecoder().decode(remote.filter((x) => x.url.endsWith('/docs/deck2/manifest.json')).pop().init.body));
+      assert(final.objects.filter((o) => o.url_path).length === 15, `final manifest lists ${final.objects.filter((o) => o.url_path).length}`);
+      sent.length = 0;
     });
 
     await t('Trash keeps the backup copy; the purge 30 days later sends the tombstone', async () => {

@@ -8537,16 +8537,22 @@ async function writeTeamBackupManifest(env, config, team, writeCore = false) {
 // url_path). Only the doc's committed files (the ledger), never an upload no
 // version has saved. A file's name is its own SHA-256, so one already in the
 // last copy (the cached manifest) is not sent again, except by a full sync.
-// At most TEAM_BACKUP_OBJECT_PAGE files are sent a message; { next } is
-// where the next message starts. Returns the manifest entries of them all.
-async function teamBackupDocAssets(env, config, team, slug, start = 0, reuse = true) {
+// At most TEAM_BACKUP_OBJECT_PAGE files are sent a message, in name order;
+// { next } is the last name this message handled (the next one starts after
+// it, so a file committed meanwhile shifts nothing). What earlier messages
+// of the run sent is kept in R2 beside the cached manifest (a queue message
+// is too small for a doc's 1,000 names). The manifest lists exactly the
+// files in the last copy or sent by this run: one whose bytes could not be
+// read is left out, so the next run tries it again.
+function teamBackupAssetRunKey(teamId, slug) { return `_team-backup/${teamId}/docs/${slug}/assets-run.json`; }
+async function teamBackupDocAssets(env, config, team, slug, after = '', reuse = true) {
   const none = { objects: [], next: null };
   if (!env.COMMENTS) return none;
   const stored = await docAssetFiles(env, slug);
   if (!stored.size) return none;
   const out = await docAssetLedger(env, slug, { kind: 'committed' });
   if (!out || !Array.isArray(out.files)) throw new Error('doc_assets_unavailable');
-  const files = out.files.filter((f) => stored.has(f.file));
+  const files = out.files.filter((f) => stored.has(f.file)).sort((x, y) => (x.file < y.file ? -1 : x.file > y.file ? 1 : 0));
   const pathOf = (file) => `docs/${slug}/assets/${file}`;
   const have = new Set();
   if (reuse) {
@@ -8556,18 +8562,34 @@ async function teamBackupDocAssets(env, config, team, slug, start = 0, reuse = t
       for (const o of (prior && Array.isArray(prior.objects) ? prior.objects : [])) if (o && o.url_path && o.path) have.add(o.path);
     } catch {}
   }
-  let sent = 0;
-  for (let i = start; i < files.length; i++) {
-    const { file } = files[i];
-    if (have.has(pathOf(file))) continue;
-    if (sent >= TEAM_BACKUP_OBJECT_PAGE) return { objects: [], next: i };
+  const runKey = teamBackupAssetRunKey(team.id, slug);
+  const sent = new Set();
+  if (after) {
+    try {
+      const run = await env.DOCS.get(runKey);
+      const prior = run ? JSON.parse(await run.text()) : null;
+      for (const f of (prior && Array.isArray(prior.sent) ? prior.sent : [])) sent.add(f);
+    } catch {}
+  }
+  let count = 0;
+  let last = '';
+  for (const { file } of files) {
+    if (after && file <= after) continue;
+    if (have.has(pathOf(file))) { last = file; continue; }
+    if (count >= TEAM_BACKUP_OBJECT_PAGE) {
+      await env.DOCS.put(runKey, JSON.stringify({ sent: [...sent] }));
+      return { objects: [], next: last };
+    }
+    last = file;
     const object = await env.DOCS.get(docAssetKey(slug, file));
     if (!object) continue;
     await backupS3Put(config, team.id, pathOf(file), new Uint8Array(await object.arrayBuffer()), DOC_ASSET_EXT_TYPES[file.split('.').pop()]);
-    sent += 1;
+    sent.add(file);
+    count += 1;
   }
+  if (after) { try { await env.DOCS.delete(runKey); } catch {} }
   return {
-    objects: files.map(({ file, bytes }) => ({
+    objects: files.filter(({ file }) => sent.has(file) || have.has(pathOf(file))).map(({ file, bytes }) => ({
       path: pathOf(file), bytes: stored.get(file).size || bytes, sha256: file.split('.')[0],
       content_type: DOC_ASSET_EXT_TYPES[file.split('.').pop()], url_path: docAssetPath(slug, file),
     })),
@@ -8643,8 +8665,9 @@ async function teamBackupJob(env, job) {
     const meta = await loadDocMeta(env, job.slug);
     if (meta && meta.workspace_id === team.id) {
       const objects = Array.isArray(job.objects) ? job.objects.slice() : [];
-      // `asset_at` set: the doc's objects are copied, its images are next.
-      const docsDone = job.asset_at != null;
+      // `asset_after` set: the doc's objects are copied, its images are next.
+      const assetAfter = typeof job.asset_after === 'string' && DOC_ASSET_FILE_RE.test(job.asset_after) ? job.asset_after : '';
+      const docsDone = !!assetAfter;
       if (!job.cursor && !docsDone) {
         objects.push(...await Promise.all([
           writeJson(`docs/${job.slug}/meta.json`, backupMetaExport(meta)),
@@ -8667,9 +8690,9 @@ async function teamBackupJob(env, job) {
         }
       }
       // Then the doc's stored images (teamBackupDocAssets), a page a message.
-      const assets = await teamBackupDocAssets(env, config, team, job.slug, Number(job.asset_at) || 0, !job.full);
+      const assets = await teamBackupDocAssets(env, config, team, job.slug, assetAfter, !job.full);
       if (assets.next) {
-        await env.BACKUP_QUEUE.send({ ...job, cursor: null, objects, asset_at: assets.next });
+        await env.BACKUP_QUEUE.send({ ...job, cursor: null, objects, asset_after: assets.next });
         return;
       }
       const manifest = {
@@ -29662,10 +29685,13 @@ const DOC_ASSET_EXPORT_MAX_REFS = 300;
 const DOC_ASSET_EXPORT_MAX_BYTES = 40 * 1024 * 1024;
 const DOC_ASSET_EXPORT_PARALLEL = 6;
 // The doc's own asset paths, relative or under this origin (a file once
-// downloaded and published again names them absolutely).
+// downloaded and published again names them absolutely), with any query or
+// fragment after them (the data: URI replaces it too). Never one inside
+// another URL: https://mirror.example/d/<slug>/assets/... or a
+// protocol-relative //host/d/... stays as it is.
 function docAssetExportRe(slug, origin) {
   const o = origin ? `(?:${String(origin).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?` : '';
-  return new RegExp(`${o}/d/${slug}/assets/([0-9a-f]{64}\\.(?:jpg|png|webp))`, 'g');
+  return new RegExp(`(?<![A-Za-z0-9._~%:/@+-])${o}/d/${slug}/assets/([0-9a-f]{64}\\.(?:jpg|png|webp))(?![A-Za-z0-9_-])(?:[?#][^"'\\s<>()\\\\,]*)?`, 'g');
 }
 // What a download does with the doc's images: { html (no keys), refs,
 // inline, files: Map file -> bytes, bytes, reason }.
@@ -29698,12 +29724,17 @@ function docAssetExportNotice(plan) {
       : 'the image store could not be reached just now';
   return `This copy links to its page images on tdoc instead of carrying them (${why}). The links work for a few hours, and only while you can read the doc. To keep the pages, download again later or print the doc to PDF.`;
 }
+// After the real <body> open tag: not one inside a comment, a script, a
+// style, a title or a textarea (a doc without one gets the note first).
 function withDocAssetExportNotice(html, notice) {
   const note = `<div role="note" data-tdoc-export-notice style="margin:0 0 16px;padding:10px 14px;border:1px solid #d9a400;border-radius:6px;background:#fff8e1;color:#4a3b00;font:14px/1.45 system-ui,sans-serif">${escapeHtml(notice)}</div>`;
-  const body = html.match(/<body\b[^>]*>/i);
-  if (!body) return note + html;
-  const at = body.index + body[0].length;
-  return html.slice(0, at) + note + html.slice(at);
+  const scan = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<body\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  for (const m of html.matchAll(scan)) {
+    if (!/^<body/i.test(m[0])) continue;
+    const at = m.index + m[0].length;
+    return html.slice(0, at) + note + html.slice(at);
+  }
+  return note + html;
 }
 // The download's bytes: `head`, then `body` with each of the doc's image
 // paths replaced by its data: URI, read from R2 a few ahead of where the
@@ -29717,34 +29748,44 @@ function docAssetInlineStream(env, slug, head, body, origin, files, fallback) {
   }
   parts.push(body.slice(last));
   const assets = parts.map((p, i) => (typeof p === 'string' ? -1 : i)).filter((i) => i >= 0);
+  // An image shown more than once is read once: its read is kept until its
+  // last place in the file.
+  const left = new Map();
+  for (const i of assets) left.set(parts[i].file, (left.get(parts[i].file) || 0) + 1);
   const loads = new Map();
-  const load = (i) => {
-    if (!loads.has(i)) {
-      const file = parts[i].file;
-      loads.set(i, files.has(file)
+  const load = (file) => {
+    if (!loads.has(file)) {
+      loads.set(file, files.has(file)
         ? Promise.resolve(env.DOCS.get(docAssetKey(slug, file))).then((o) => (o ? o.arrayBuffer() : null)).catch(() => null)
         : Promise.resolve(null));
     }
-    return loads.get(i);
+    return loads.get(file);
   };
   const enc = new TextEncoder();
   let next = 0, seen = 0;
   return new ReadableStream({
     start(controller) { controller.enqueue(enc.encode(head)); },
+    // Each pull enqueues something or closes (an empty text part between
+    // two images, or at the end, is passed over in the same pull).
     async pull(controller) {
-      if (next >= parts.length) { controller.close(); return; }
-      const part = parts[next];
-      if (typeof part === 'string') {
-        if (part) controller.enqueue(enc.encode(part));
-      } else {
-        for (const i of assets.slice(seen, seen + DOC_ASSET_EXPORT_PARALLEL)) load(i);
-        const buf = await load(next);
-        loads.delete(next);
+      while (next < parts.length) {
+        const part = parts[next++];
+        if (typeof part === 'string') {
+          if (!part) continue;
+          controller.enqueue(enc.encode(part));
+          return;
+        }
+        for (const i of assets.slice(seen, seen + DOC_ASSET_EXPORT_PARALLEL)) load(parts[i].file);
+        const buf = await load(part.file);
         seen += 1;
+        const n = left.get(part.file) - 1;
+        left.set(part.file, n);
+        if (!n) loads.delete(part.file);
         const type = DOC_ASSET_EXT_TYPES[part.file.split('.').pop()];
         controller.enqueue(enc.encode(buf ? `data:${type};base64,${mcpBase64(new Uint8Array(buf))}` : await fallback(part.file)));
+        return;
       }
-      next += 1;
+      controller.close();
     },
   });
 }
@@ -32598,7 +32639,10 @@ const tdocHandlers = {
       html = assetPlan.html;
       let assetNotice = '';
       if (assetPlan.refs && !assetPlan.inline) {
-        html = (await docAssetKeyed(env, slug, html, assetSid)).split(`"/d/${slug}/assets/`).join(`"${url.origin}/d/${slug}/assets/`);
+        // Only the doc's own paths (relative or this origin), by full URL:
+        // never a key on another host's URL.
+        const token = await docAssetToken(env, slug, assetSid).catch(() => '');
+        html = html.replace(docAssetExportRe(slug, url.origin), (_m, file) => `${url.origin}${docAssetPath(slug, file)}${token ? `?k=${token}` : ''}`);
         assetNotice = docAssetExportNotice(assetPlan);
       }
 

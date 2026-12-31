@@ -285,6 +285,60 @@ const hasPoppler = ['pdftoppm', 'pdftotext'].every((cmd) => !spawnSync(cmd, ['-v
     assert.match(exp.text, /data-tdoc-export-notice[^>]*>[^<]*43 MB, more than the 40 MB/);
   });
 
+  await t("another doc's image path stays a plain link: not under its own slug, not under this one; nothing of it leaks", async () => {
+    // Bob's private doc with its own committed page.
+    const b = await put('bob-deck', jpeg('bob-page'), { token: bob.token });
+    assert.equal(b.status, 200, b.text);
+    assert.equal((await upload(bob, 'bob-deck', 1, doc(page(1, b.body.url)), { meta: { title: 'Bob', access: { visibility: 'private', allowed_users: [] } } })).status, 200);
+    const hb = fileOf(b.body.url);
+    // Julie's version names it under Bob's slug (allowed: not hers to store)...
+    assert.equal((await upload(julie, 'q3-report', 6, doc(page(1, b.body.url), page(2, p1)))).status, 200);
+    // ...and, written straight into the store, under her own slug too, and
+    // inside another host's URL.
+    const key = 'docs/q3-report/v6/index.html';
+    env.DOCS.map.set(key, env.DOCS.map.get(key).replace('</main>', `<img src="/d/q3-report/assets/${hb}"><img src="https://mirror.example${p1}"><img src="//tdoc.dev${p1}"></main>`));
+    const exp = await call('/d/q3-report/v/6/export', { cookie: julie.cookie });
+    assert.equal(exp.status, 200);
+    assert.ok(!exp.text.includes(jpeg('bob-page').toString('base64')), "Bob's image bytes leaked");
+    assert.ok(exp.text.includes(`src="${b.body.url}"`), "Bob's path left as it was, no key");
+    assert.ok(exp.text.includes(`src="${dataUri(1)}"`), 'her own page inline');
+    // Not committed for her doc: never read, named by her doc's URL (which 404s).
+    assert.match(exp.text, new RegExp(`src="https://tdoc\\.dev/d/q3-report/assets/${hb}(\\?k=[A-Za-z0-9_-]+)?"`));
+    assert.ok(exp.text.includes(`src="https://mirror.example${p1}"`) && exp.text.includes(`src="//tdoc.dev${p1}"`), 'foreign and protocol-relative URLs untouched');
+  });
+
+  await t('a page shown twice, back to back and at the very end of the file, is read once and the download completes', async () => {
+    const key = 'docs/q3-report/v6/index.html';
+    const before = env.DOCS.map.get(key);
+    // No </body>, no </html>: the file ends on the path itself.
+    env.DOCS.map.set(key, `<!doctype html><html><body><p>x</p><img src="${p1}"><img src="${p1}"><img src=${p2}`);
+    const realGet = env.DOCS.get.bind(env.DOCS);
+    let reads = 0;
+    env.DOCS.get = async (k, o) => { if (k === `doc-assets/q3-report/${fileOf(p1)}`) reads++; return realGet(k, o); };
+    try {
+      const exp = await Promise.race([
+        call('/d/q3-report/v/6/export', { cookie: julie.cookie }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('download stalled')), 5000)),
+      ]);
+      assert.equal(exp.status, 200);
+      assert.equal(exp.text.split(dataUri(1)).length - 1, 2, 'page 1 twice');
+      assert.ok(exp.text.endsWith(`<img src=${dataUri(2)}`), 'ends on page 2 inline');
+      assert.equal(reads, 1, 'page 1 read once');
+    } finally { env.DOCS.get = realGet; env.DOCS.map.set(key, before); }
+  });
+
+  await t("the note goes after the real <body>, not one in a comment or a script", async () => {
+    const key = 'docs/q3-report/v4/index.html';
+    const before = env.DOCS.map.get(key);
+    env.DOCS.map.set(key, before.replace('<head>', '<head><!-- <body class="fake"> --><script>var s = "<body>";</script>'));
+    try {
+      const exp = await call('/d/q3-report/v/4/export', { cookie: julie.cookie });
+      assert.ok(exp.text.includes('<body><div role="note" data-tdoc-export-notice'), 'note right after the real body tag');
+      assert.ok(exp.text.includes('<!-- <body class="fake"> --><script>var s = "<body>";</script>'), 'comment and script untouched');
+      assert.equal(exp.text.split('data-tdoc-export-notice').length - 1, 1, 'one note');
+    } finally { env.DOCS.map.set(key, before); }
+  });
+
   await t('a duplicate gets its own copies of the images its version shows', async () => {
     const r = await call('/api/doc/duplicate', { method: 'POST', cookie: julie.cookie, headers: O, body: { slug: 'q3-report', version: 1 } });
     assert.equal(r.status, 200, r.text);
